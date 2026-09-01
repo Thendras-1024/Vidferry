@@ -12,7 +12,7 @@ def _prepare_cuda_status(monkeypatch):
     monkeypatch.setattr(runtime_config, "time", type("Clock", (), {"monotonic": staticmethod(lambda: 100.0)}))
 
 
-def test_whisper_cuda_probe_uses_thirty_second_timeout_and_caches(monkeypatch):
+def test_whisper_cuda_probe_uses_sixty_second_timeout_and_caches(monkeypatch):
     _prepare_cuda_status(monkeypatch)
     calls = []
 
@@ -28,7 +28,7 @@ def test_whisper_cuda_probe_uses_thirty_second_timeout_and_caches(monkeypatch):
     assert first["ready"] is True
     assert second == first
     assert len(calls) == 1
-    assert calls[0]["timeout"] == 30
+    assert calls[0]["timeout"] == 60
 
 
 def test_whisper_cuda_probe_timeout_has_specific_message(monkeypatch):
@@ -43,7 +43,7 @@ def test_whisper_cuda_probe_timeout_has_specific_message(monkeypatch):
 
     assert status["ready"] is False
     assert "初始化检测超时" in status["message"]
-    assert "30 秒" in status["message"]
+    assert "60 秒" in status["message"]
 
 
 def test_whisper_cuda_probe_rejects_missing_device_or_process_failure(monkeypatch):
