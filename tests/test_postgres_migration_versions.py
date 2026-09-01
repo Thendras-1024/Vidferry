@@ -24,3 +24,12 @@ def test_phone_auto_registration_migration_adds_profile_and_challenge_fields():
     content = migration.read_text(encoding="utf-8")
     assert "avatar_url" in content
     assert "idempotency_key_hash" in content
+
+
+def test_agent_video_selection_migration_is_user_scoped():
+    migration = Path("app/db/migrations/postgresql/V041__agent_video_selections.sql")
+
+    assert migration.exists()
+    content = migration.read_text(encoding="utf-8")
+    assert "PRIMARY KEY (owner_user_id, video_id)" in content
+    assert "UNIQUE (owner_user_id, position)" in content
