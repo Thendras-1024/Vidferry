@@ -68,7 +68,7 @@ def _resolve_source_subtitle_processing(job, source_file):
     existing = job.get("sourceSubtitleAnalysis") or {}
     decision = existing.get("decision") if isinstance(existing.get("decision"), dict) else {}
     analysis = existing if (
-        int(existing.get("analysisVersion") or 0) == 3
+        int(existing.get("analysisVersion") or 0) >= 3
         and existing.get("classification") in {"zh", "non_zh", "none", "unknown"}
         and isinstance(existing.get("burnSubtitles"), bool)
         and isinstance(existing.get("subtitleMaskEnabled"), bool)
@@ -106,11 +106,13 @@ def _resolve_source_subtitle_processing(job, source_file):
     )
     finish_workflow_event(
         event_id,
-        "success",
+        "success" if analysis.get("status") == "success" else "warning",
         "原视频字幕判断完成" if analysis.get("status") == "success" else "原视频字幕判断已按降级策略处理",
         cloud_usage=_editing_plan_usage(usage) if usage else {},
         metadata={
             "status": analysis.get("status") or "degraded",
+            "classification": analysis.get("classification") or "unknown",
+            "reason": analysis.get("reason") or "",
             "burnSubtitles": bool(analysis.get("burnSubtitles")),
             "subtitleMaskEnabled": bool(analysis.get("subtitleMaskEnabled")),
             "effectiveAction": (decision or {}).get("effectiveAction") or "legacy",
@@ -189,7 +191,7 @@ def _source_title_translation_from_events(video_id, owner_user_id):
 def _source_title_translation_retry_blocked(video_id, owner_user_id):
     if not video_id or owner_user_id is None:
         return False
-    with _db_connect() as conn:
+    with _db_connect(row_factory=True) as conn:
         row = conn.execute('''
         SELECT EXISTS (
             SELECT 1 FROM youtube_workflow_events
@@ -1376,7 +1378,8 @@ def run_youtube_workflow(job_id):
             _publish_workflow_outputs(job_id, job, processed_file, material, workflow_event_id=workflow_event_id)
             return
 
-        can_reuse_download = int(video_record.get("downloadStatus") or 0) == 1
+        agent_download_then_process = initial_job.get("operation") == "agent_download_then_process"
+        can_reuse_download = not agent_download_then_process and int(video_record.get("downloadStatus") or 0) == 1
         job = update_youtube_workflow_job(
             job_id,
             status="running",
@@ -1408,6 +1411,10 @@ def run_youtube_workflow(job_id):
                 job.get("ownerUserId"),
                 download_status=1,
                 downloaded_file_path=str(source_file),
+            )
+        if agent_download_then_process:
+            _validate_burn_profile_source_resolution(
+                job.get("videoId"), job.get("burnProfile"), job.get("ownerUserId"),
             )
 
         if job.get("contentSafetyReviewEnabled"):

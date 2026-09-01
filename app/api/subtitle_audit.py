@@ -11,6 +11,8 @@ def list_subtitle_audits_route():
             keyword=request.args.get('keyword', ''),
             status=request.args.get('status', ''),
             safety_status=request.args.get('safetyStatus', ''),
+            job_status=request.args.get('jobStatus', ''),
+            issue=request.args.get('issue', ''),
             sort=request.args.get('sort', 'saved_desc'),
             page=request.args.get('page', 1),
             page_size=request.args.get('pageSize', 20),
@@ -48,3 +50,15 @@ def get_subtitle_audit_detail_route(job_id):
     except Exception as exc:
         backend_logger.exception("字幕审查详情读取失败 : jobId = %s", job_id)
         return _json_response(500, f"字幕审查详情读取失败 : {str(exc)}", None, 500)
+
+
+@app.route('/subtitle-audits/<job_id>/source-subtitle-frames/<int:frame_index>', methods=['GET'])
+def get_source_subtitle_audit_frame_route(job_id, frame_index):
+    try:
+        frame_file = get_source_subtitle_audit_frame(g.current_user["id"], job_id, frame_index)
+        return send_from_directory(str(frame_file.parent), frame_file.name, conditional=True)
+    except LookupError as exc:
+        return _json_response(404, str(exc), None, 404)
+    except Exception:
+        backend_logger.exception("source subtitle audit frame read failed : job_id = %s | frame_index = %s", job_id, frame_index)
+        return _json_response(500, '读取自动适应审计帧失败', None, 500)

@@ -14,13 +14,15 @@ from app.config import (
     MULTIMODAL_LLM_API_KEY,
     MULTIMODAL_LLM_BASE_URL,
     MULTIMODAL_LLM_MODEL,
+    YOUTUBE_PROCESSED_DIR,
     get_llm_config_status,
 )
 from app.core.llm_harness import call_json_contract
+from app.core.errors import LLMContractError, LLMRequestError
 from app.utils.ffmpeg_util import _resolve_ffmpeg_command
 
 
-SOURCE_SUBTITLE_ANALYSIS_VERSION = 3
+SOURCE_SUBTITLE_ANALYSIS_VERSION = 4
 SOURCE_SUBTITLE_SAMPLE_COUNT = 12
 SOURCE_SUBTITLE_FRAME_WIDTH = 960
 SOURCE_SUBTITLE_FIRST_MAX_TOKENS = 3000
@@ -37,13 +39,21 @@ def _source_subtitle_timestamps(duration, count=SOURCE_SUBTITLE_SAMPLE_COUNT):
     return [round(start + step * index, 2) for index in range(count)]
 
 
-def _extract_source_subtitle_frames(video_path, timestamps):
+def source_subtitle_evidence_dir(job_id):
+    return Path(YOUTUBE_PROCESSED_DIR) / f"{str(job_id or '').strip()}_source_subtitle_audit"
+
+
+def _extract_source_subtitle_frames(video_path, timestamps, evidence_dir=None):
     ffmpeg = _resolve_ffmpeg_command()
     frames = []
-    with tempfile.TemporaryDirectory(prefix="vidferry-source-subtitles-") as tmp_dir:
-        tmp_dir = Path(tmp_dir)
+    temporary_dir = tempfile.TemporaryDirectory(prefix="vidferry-source-subtitles-") if evidence_dir is None else None
+    try:
+        frame_dir = Path(temporary_dir.name) if temporary_dir else Path(evidence_dir)
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        for stale_frame in frame_dir.glob("frame_*.jpg"):
+            stale_frame.unlink(missing_ok=True)
         for index, timestamp in enumerate(timestamps, start=1):
-            frame_path = tmp_dir / f"frame_{index}.jpg"
+            frame_path = frame_dir / f"frame_{index}.jpg"
             command = [
                 ffmpeg, "-y", "-ss", f"{timestamp:.2f}", "-i", str(video_path),
                 "-frames:v", "1", "-vf", f"scale='min({SOURCE_SUBTITLE_FRAME_WIDTH},iw)':-2", str(frame_path),
@@ -54,7 +64,11 @@ def _extract_source_subtitle_frames(video_path, timestamps):
                     "frameIndex": index,
                     "timestampSeconds": timestamp,
                     "dataUrl": "data:image/jpeg;base64," + base64.b64encode(frame_path.read_bytes()).decode("ascii"),
+                    "assetName": frame_path.name if evidence_dir is not None else "",
                 })
+    finally:
+        if temporary_dir is not None:
+            temporary_dir.cleanup()
     if len(frames) < 2:
         raise RuntimeError("原视频字幕识别未能抽取至少两帧")
     return frames
@@ -110,6 +124,9 @@ def _source_subtitle_analysis(
     elapsed_seconds=0,
     requested_mask=False,
     fallback_translation_enabled=None,
+    attempts=None,
+    evidence_frames=None,
+    runtime=None,
 ):
     decision = resolve_source_subtitle_decision(
         mode,
@@ -130,6 +147,9 @@ def _source_subtitle_analysis(
         "reason": str(reason or "")[:500],
         "decision": decision,
         "elapsedSeconds": round(float(elapsed_seconds or 0), 2),
+        "attempts": attempts or [],
+        "evidenceFrames": evidence_frames or [],
+        "runtime": runtime or {},
     }
 
 
@@ -165,7 +185,11 @@ def _source_subtitle_messages(frames, retry_reason=""):
 
 
 def _run_source_subtitle_attempt(job, video_path, duration, telemetry, max_tokens, retry_reason=""):
-    frames = _extract_source_subtitle_frames(video_path, _source_subtitle_timestamps(duration))
+    frames = _extract_source_subtitle_frames(
+        video_path,
+        _source_subtitle_timestamps(duration),
+        source_subtitle_evidence_dir((job or {}).get("id")),
+    )
     result, usage, _ = call_json_contract(
         messages=_source_subtitle_messages(frames, retry_reason),
         contract_id="source_subtitle_analysis",
@@ -181,7 +205,22 @@ def _run_source_subtitle_attempt(job, video_path, duration, telemetry, max_token
         telemetry=telemetry,
         profile_channel="multimodal",
     )
-    return result, usage
+    return result, usage, [
+        {"frameIndex": frame["frameIndex"], "timestampSeconds": frame["timestampSeconds"], "assetName": frame.get("assetName") or f"frame_{frame['frameIndex']}.jpg"}
+        for frame in frames
+    ]
+
+
+def _source_subtitle_runtime(multimodal=None, frames_available=False):
+    return {
+        "provider": "openai-compatible" if MULTIMODAL_LLM_BASE_URL else "",
+        "model": str(MULTIMODAL_LLM_MODEL or ""),
+        "multimodalConfigured": bool(MULTIMODAL_LLM_API_KEY and MULTIMODAL_LLM_BASE_URL and MULTIMODAL_LLM_MODEL),
+        "multimodalReady": bool((multimodal or {}).get("ready")),
+        "visionReady": bool((multimodal or {}).get("visionReady")),
+        "frameExtractor": "ffmpeg",
+        "framesAvailable": bool(frames_available),
+    }
 
 
 def analyze_source_subtitles(job, video_path, duration, telemetry=None):
@@ -195,37 +234,45 @@ def analyze_source_subtitles(job, video_path, duration, telemetry=None):
             "skipped",
             requested_mask=requested_mask,
             fallback_translation_enabled=(job or {}).get("translationEnabled", True),
+            runtime=_source_subtitle_runtime(),
         ), {}
 
     started_at = time.monotonic()
     multimodal = (get_llm_config_status() or {}).get("multimodal") or {}
+    attempts = []
     if not (MULTIMODAL_LLM_API_KEY and MULTIMODAL_LLM_BASE_URL and MULTIMODAL_LLM_MODEL):
         reason = "未配置多模态模型"
-        _logger.warning("原视频字幕判断不可用 : job_id = %s reason = %s", (job or {}).get("id") or "", reason)
-        return _source_subtitle_analysis(mode, "unknown", reason, "degraded", time.monotonic() - started_at), {}
+        _logger.warning("source subtitle analysis unavailable : job_id = %s | reason = %s", (job or {}).get("id") or "-", reason)
+        return _source_subtitle_analysis(mode, "unknown", reason, "degraded", time.monotonic() - started_at, attempts=attempts, runtime=_source_subtitle_runtime(multimodal)), {}
     if not multimodal.get("ready") or not multimodal.get("visionReady"):
         reason = multimodal.get("message") or "多模态模型不支持图片输入"
-        _logger.warning("原视频字幕判断不可用 : job_id = %s reason = %s", (job or {}).get("id") or "", reason)
-        return _source_subtitle_analysis(mode, "unknown", reason, "degraded", time.monotonic() - started_at), {}
+        _logger.warning("source subtitle analysis unavailable : job_id = %s | reason = %s", (job or {}).get("id") or "-", reason)
+        return _source_subtitle_analysis(mode, "unknown", reason, "degraded", time.monotonic() - started_at, attempts=attempts, runtime=_source_subtitle_runtime(multimodal)), {}
+    evidence_frames = []
     try:
-        result, usage = _run_source_subtitle_attempt(
+        result, usage, evidence_frames = _run_source_subtitle_attempt(
             job, video_path, duration, telemetry, SOURCE_SUBTITLE_FIRST_MAX_TOKENS,
         )
+        attempts.append({"attempt": 1, "status": "success", "maxTokens": SOURCE_SUBTITLE_FIRST_MAX_TOKENS})
         return _source_subtitle_analysis(
             mode,
             result["classification"],
             result["reason"],
             "success",
             time.monotonic() - started_at,
+            attempts=attempts,
+            evidence_frames=evidence_frames,
+            runtime=_source_subtitle_runtime(multimodal, True),
         ), usage
-    except Exception as first_exc:
+    except (LLMContractError, LLMRequestError, OSError, TimeoutError, subprocess.SubprocessError) as first_exc:
         first_reason = f"{first_exc.__class__.__name__}: {str(first_exc)[:500]}"
+        attempts.append({"attempt": 1, "status": "failed", "maxTokens": SOURCE_SUBTITLE_FIRST_MAX_TOKENS, "reason": first_reason})
         _logger.warning(
-            "原视频字幕首次判断失败 : job_id = %s reason = %s",
-            (job or {}).get("id") or "", first_reason,
+            "source subtitle analysis attempt failed : job_id = %s | attempt = 1 | error_type = %s | reason = %s",
+            (job or {}).get("id") or "-", type(first_exc).__name__, first_reason,
         )
         try:
-            result, usage = _run_source_subtitle_attempt(
+            result, usage, evidence_frames = _run_source_subtitle_attempt(
                 job,
                 video_path,
                 duration,
@@ -233,18 +280,24 @@ def analyze_source_subtitles(job, video_path, duration, telemetry=None):
                 SOURCE_SUBTITLE_RETRY_MAX_TOKENS,
                 retry_reason=first_reason,
             )
+            attempts.append({"attempt": 2, "status": "success", "maxTokens": SOURCE_SUBTITLE_RETRY_MAX_TOKENS})
             return _source_subtitle_analysis(
                 mode,
                 result["classification"],
                 result["reason"],
                 "success",
                 time.monotonic() - started_at,
+                attempts=attempts,
+                evidence_frames=evidence_frames,
+                runtime=_source_subtitle_runtime(multimodal, True),
             ), usage
-        except Exception as retry_exc:
+        except (LLMContractError, LLMRequestError, OSError, TimeoutError, subprocess.SubprocessError) as retry_exc:
             reason = f"首次检查失败 : {first_reason}；二次检查失败 : {retry_exc.__class__.__name__}: {str(retry_exc)[:300]}"
+            attempts.append({"attempt": 2, "status": "failed", "maxTokens": SOURCE_SUBTITLE_RETRY_MAX_TOKENS, "reason": f"{retry_exc.__class__.__name__}: {str(retry_exc)[:300]}"})
             _logger.warning(
-                "原视频字幕二次判断失败 : job_id = %s reason = %s",
-                (job or {}).get("id") or "", reason,
+                "source subtitle analysis attempt failed : job_id = %s | attempt = 2 | error_type = %s | reason = %s",
+                (job or {}).get("id") or "-", type(retry_exc).__name__, reason,
+                exc_info=True,
             )
         return _source_subtitle_analysis(
             mode,
@@ -252,4 +305,7 @@ def analyze_source_subtitles(job, video_path, duration, telemetry=None):
             reason,
             "degraded",
             time.monotonic() - started_at,
+            attempts=attempts,
+            evidence_frames=evidence_frames,
+            runtime=_source_subtitle_runtime(multimodal, bool(evidence_frames)),
         ), {}

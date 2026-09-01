@@ -200,10 +200,10 @@ def _burn_profile_config(value):
     return profile, BURN_PROFILES[profile]
 
 
-def _validate_burn_profile_source_resolution(video_id, burn_profile):
+def _validate_burn_profile_source_resolution(video_id, burn_profile, owner_user_id=None):
     if burn_profile != "2k":
         return
-    source_file = _resolve_downloaded_source_file({"videoId": video_id})
+    source_file = _resolve_downloaded_source_file({"videoId": video_id, "ownerUserId": owner_user_id})
     video_info = _get_video_info(source_file)
     width = int(video_info.get("width") or 0)
     height = int(video_info.get("height") or 0)
@@ -358,7 +358,8 @@ def create_youtube_workflow_job(payload, *, allow_active_job=False, lock_scope="
     if isinstance(tags, str):
         tags = [tag.strip().lstrip("#") for tag in tags.split(",") if tag.strip()]
     video_id = payload.get("videoId") or ""
-    _validate_burn_profile_source_resolution(video_id, burn_profile)
+    if payload.get("operation") not in {"agent_download_only", "agent_download_then_process"}:
+        _validate_burn_profile_source_resolution(video_id, burn_profile, owner_user_id)
     if lock_scope not in {"media", "analysis"}:
         raise ValueError("任务锁范围不合法")
     with _db_connect() as conn:
@@ -800,7 +801,17 @@ def update_youtube_workflow_job(job_id, **changes):
         if changes.get("status") in set(_WORKFLOW_TERMINAL_STATUSES):
             cursor.execute("DELETE FROM youtube_workflow_locks WHERE job_id = %s", (job_id,))
         conn.commit()
-    return get_youtube_workflow_job(job_id)
+    job = get_youtube_workflow_job(job_id)
+    if changes.get("status") in set(_WORKFLOW_TERMINAL_STATUSES):
+        observer = globals().get("agent_telemetry_workflow_terminal")
+        if callable(observer):
+            observer(
+                job_id,
+                changes.get("status"),
+                message=changes.get("message") or "",
+                dispatch_job_id=(job or {}).get("publishTaskId") or "",
+            )
+    return job
 
 
 def resolve_youtube_workflow_publish_confirmation(job_id, confirmed, owner_user_id=None):
@@ -936,6 +947,7 @@ def mark_shutdown_interrupted_jobs():
 WORKFLOW_STAGE_LABELS = {
     "download": "下载原视频",
     "transcript": "语音转写",
+    "source_subtitle_analysis": "自动适应判断",
     "subtitle": "字幕翻译与修订",
     "subtitle_burn": "字幕烧制",
     "body_burn": "正片字幕烧制",

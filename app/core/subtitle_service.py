@@ -2,6 +2,7 @@
 
 import re
 import json
+import unicodedata
 import requests
 
 from app.core.llm_harness import redact_profanity
@@ -935,10 +936,39 @@ def _comment_burn_layout(video_info):
     }
 
 
+def _comment_is_latin_text(text):
+    letters = [char for char in _comment_display_text(text) if char.isalpha()]
+    if not letters:
+        return False
+    latin_count = sum(unicodedata.name(char, "").startswith("LATIN ") for char in letters)
+    return latin_count * 4 >= len(letters) * 3
+
+
+def _comment_wrap_max_chars(layout, text):
+    char_width = 0.50 if _comment_is_latin_text(text) else 0.68
+    return max(12, int(layout["textWidth"] / max(layout["translationFontSize"] * char_width, 1)))
+
+
 def _wrap_comment_ass_text(text, max_chars, max_lines=2):
     text = _comment_display_text(text)
     if not text:
         return ""
+    if _comment_is_latin_text(text):
+        words = text.split(" ")
+        lines, line = [], ""
+        for word in words:
+            candidate = f"{line} {word}".strip()
+            if line and len(candidate) > max_chars:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        if line:
+            lines.append(line)
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            lines[-1] = lines[-1].rstrip() + "…"
+        return "\\N".join(_escape_ass_text(line) for line in lines)
     lines = [text[index:index + max_chars] for index in range(0, len(text), max_chars)]
     if len(lines) > max_lines:
         lines = lines[:max_lines]
@@ -962,9 +992,10 @@ def _comment_burn_style_lines(video_info):
 def _comment_avatar_y(layout, comment):
     meta_y = layout["y"]
     text_y = meta_y + int(layout["metaFontSize"] * 1.35)
-    max_chars = max(12, int(layout["textWidth"] / max(layout["translationFontSize"] * 0.68, 1)))
+    max_chars = _comment_wrap_max_chars(layout, (comment or {}).get("text"))
     original = _wrap_comment_ass_text((comment or {}).get("text"), max_chars)
-    if (comment or {}).get("translationRequired") and _wrap_comment_ass_text((comment or {}).get("translationZh"), max_chars):
+    translation_max_chars = _comment_wrap_max_chars(layout, (comment or {}).get("translationZh"))
+    if (comment or {}).get("translationRequired") and _wrap_comment_ass_text((comment or {}).get("translationZh"), translation_max_chars):
         translation_y = text_y + int(layout["textFontSize"] * (2.25 if "\\N" in original else 1.45))
         bottom = translation_y + int(layout["translationFontSize"] * 1.35)
     else:
@@ -980,7 +1011,6 @@ def _append_comment_burn_ass(dialogue_lines, comments, video_info):
     meta_y = layout["y"]
     text_y = meta_y + int(layout["metaFontSize"] * 1.35)
     motion_offset = max(1, round(18 * layout["scalarScale"]))
-    max_chars = max(12, int(layout["textWidth"] / max(layout["translationFontSize"] * 0.68, 1)))
     for comment in comments:
         start = _format_ass_timestamp(comment.get("displayStart"))
         end = _format_ass_timestamp(comment.get("displayEnd"))
@@ -988,8 +1018,8 @@ def _append_comment_burn_ass(dialogue_lines, comments, video_info):
         author = _escape_ass_text(comment.get("author") or "")
         time_text = _escape_ass_text(comment.get("timeText") or "")
         meta = author + (f"  {time_text}" if time_text else "") + f"  👍 {_comment_like_count(comment.get('likeCount'))}"
-        original = _wrap_comment_ass_text(comment.get("text"), max_chars)
-        translation = _wrap_comment_ass_text(comment.get("translationZh"), max_chars)
+        original = _wrap_comment_ass_text(comment.get("text"), _comment_wrap_max_chars(layout, comment.get("text")))
+        translation = _wrap_comment_ass_text(comment.get("translationZh"), _comment_wrap_max_chars(layout, comment.get("translationZh")))
         translation_y = text_y + int(layout["textFontSize"] * (2.25 if "\\N" in original else 1.45))
         meta_position = fr"\move({layout['textX']},{meta_y + motion_offset},{layout['textX']},{meta_y},0,2000)"
         text_position = fr"\move({layout['textX']},{text_y + motion_offset},{layout['textX']},{text_y},0,2000)"

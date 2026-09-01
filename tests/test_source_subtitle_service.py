@@ -1,4 +1,9 @@
+from pathlib import Path
+
+import pytest
+
 from app.core import source_subtitle_service
+from app.core.errors import LLMContractError
 
 
 def _enable_multimodal(monkeypatch):
@@ -37,12 +42,14 @@ def test_auto_masks_non_chinese_source_subtitles(monkeypatch):
         {"subtitleMode": "auto"}, "source.mp4", 60,
     )
 
-    assert analysis["analysisVersion"] == 3
+    assert analysis["analysisVersion"] == 4
     assert analysis["status"] == "success"
     assert analysis["burnSubtitles"] is True
     assert analysis["subtitleMaskEnabled"] is True
     assert analysis["decision"]["effectiveAction"] == "mask_and_burn"
     assert analysis["classification"] == "non_zh"
+    assert analysis["attempts"] == [{"attempt": 1, "status": "success", "maxTokens": 3000}]
+    assert analysis["runtime"]["visionReady"] is True
     assert "bbox" not in captured["messages"][1]["content"][0]["text"]
     assert captured["prompt_version"] == "source-subtitle-v3"
 
@@ -59,7 +66,7 @@ def test_auto_rechecks_with_new_frames_and_failure_reason(monkeypatch):
     def call_json_contract(**kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
-            raise ValueError("第一次契约校验失败")
+            raise LLMContractError("source_subtitle", ["第一次契约校验失败"])
         return {"classification": "non_zh", "reason": "第二次检查确认韩语字幕"}, {}, {}
 
     monkeypatch.setattr(source_subtitle_service, "_extract_source_subtitle_frames", extract_frames)
@@ -80,6 +87,7 @@ def test_auto_rechecks_with_new_frames_and_failure_reason(monkeypatch):
     assert analysis["status"] == "success"
     assert analysis["classification"] == "non_zh"
     assert analysis["subtitleMaskEnabled"] is True
+    assert [item["status"] for item in analysis["attempts"]] == ["failed", "success"]
 
 
 def test_auto_degrades_after_second_check_failure(monkeypatch):
@@ -95,7 +103,7 @@ def test_auto_degrades_after_second_check_failure(monkeypatch):
 
     def call_json_contract(**kwargs):
         calls.append(kwargs)
-        raise ValueError(f"失败第 {len(calls)} 次")
+        raise LLMContractError("source_subtitle", [f"失败第 {len(calls)} 次"])
 
     monkeypatch.setattr(source_subtitle_service, "call_json_contract", call_json_contract)
 
@@ -110,6 +118,23 @@ def test_auto_degrades_after_second_check_failure(monkeypatch):
     assert analysis["subtitleMaskEnabled"] is True
     assert analysis["decision"]["effectiveAction"] == "mask_and_burn"
     assert "失败第 2 次" in analysis["reason"]
+    assert [item["status"] for item in analysis["attempts"]] == ["failed", "failed"]
+
+
+def test_source_subtitle_frames_persist_to_task_evidence_directory(monkeypatch, tmp_path):
+    monkeypatch.setattr(source_subtitle_service, "YOUTUBE_PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(source_subtitle_service, "_resolve_ffmpeg_command", lambda: "ffmpeg")
+
+    def fake_run(command, **_kwargs):
+        Path(command[-1]).write_bytes(b"frame")
+
+    monkeypatch.setattr(source_subtitle_service.subprocess, "run", fake_run)
+    frames = source_subtitle_service._extract_source_subtitle_frames(
+        "source.mp4", [1, 2, 3], source_subtitle_service.source_subtitle_evidence_dir("job-1"),
+    )
+
+    assert [frame["assetName"] for frame in frames] == ["frame_1.jpg", "frame_2.jpg", "frame_3.jpg"]
+    assert (tmp_path / "job-1_source_subtitle_audit" / "frame_1.jpg").is_file()
 
 
 def test_auto_burns_without_mask_when_source_subtitles_are_absent(monkeypatch):
@@ -216,3 +241,10 @@ def test_source_subtitle_contract_requires_known_classification():
         assert "classification" in str(exc)
     else:
         raise AssertionError("unknown classification must be rejected")
+
+
+def test_source_subtitle_unknown_internal_error_is_not_degraded(monkeypatch):
+    _enable_multimodal(monkeypatch)
+    monkeypatch.setattr(source_subtitle_service, "_run_source_subtitle_attempt", lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyError("classification")))
+    with pytest.raises(KeyError, match="classification"):
+        source_subtitle_service.analyze_source_subtitles({"subtitleMode": "auto"}, "source.mp4", 60)
