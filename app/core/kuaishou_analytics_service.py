@@ -64,6 +64,13 @@ def _ksa_parse_date(value, default):
         raise ValueError("日期必须使用 YYYY-MM-DD") from exc
 
 
+def _ksa_account_row(row):
+    item = dict(row)
+    item["file_path"] = row["filePath"]
+    item["user_name"] = row["userName"]
+    return item
+
+
 def _ksa_account(account_id, owner_user_id):
     try:
         account_id = int(account_id)
@@ -78,7 +85,7 @@ def _ksa_account(account_id, owner_user_id):
         raise PermissionError("快手账号不存在或不属于当前用户")
     if int(row["status"] or 0) != 1:
         raise KuaishouAnalyticsStopError("快手账号登录态已标记异常，请先重新连接")
-    return dict(row)
+    return _ksa_account_row(row)
 
 
 def _ksa_lock(account_id):
@@ -114,7 +121,7 @@ def _ksa_record(record_id, owner_user_id, selected_account_id=None):
             ).fetchone()
             if not account:
                 raise PermissionError("发布记录账号不属于当前用户")
-            return record, dict(account), None
+            return record, _ksa_account_row(account), None
         candidates = conn.execute(
             """
             SELECT id, type, filePath, userName, status, owner_user_id FROM user_info
@@ -123,7 +130,7 @@ def _ksa_record(record_id, owner_user_id, selected_account_id=None):
             """,
             (owner_user_id, _KSA_PLATFORM_TYPE, record.get("account_file") or "", record.get("account_name") or ""),
         ).fetchall()
-        candidates = [dict(item) for item in candidates]
+        candidates = [_ksa_account_row(item) for item in candidates]
         global_candidates = conn.execute(
             "SELECT id, owner_user_id FROM user_info WHERE type = %s AND (filePath = %s OR userName = %s)",
             (_KSA_PLATFORM_TYPE, record.get("account_file") or "", record.get("account_name") or ""),
@@ -140,7 +147,7 @@ def _ksa_record(record_id, owner_user_id, selected_account_id=None):
             conn.execute("UPDATE published_youtube_materials SET account_id = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND owner_user_id = %s", (candidates[0]["id"], record_id, owner_user_id))
             record["account_id"] = candidates[0]["id"]
             return record, candidates[0], None
-    choices = [{"accountId": item["id"], "accountName": item.get("userName") or "未命名账号"} for item in candidates]
+    choices = [{"accountId": item["id"], "accountName": item.get("user_name") or "未命名账号"} for item in candidates]
     return record, None, {
         "needsClarification": True,
         "reason": "发布记录未能唯一匹配快手账号",
@@ -171,10 +178,20 @@ def _ksa_title_values(record):
     for value in (record.get("publish_title"), record.get("title")):
         text = str(value or "").strip()
         if "; description=" in text:
-            text = text.split("; description=", 1)[0].strip()
-        if text and text not in values:
-            values.append(text)
+            title, description = text.split("; description=", 1)
+            candidates = (title.strip(), description.strip())
+        else:
+            candidates = (text,)
+        for candidate in candidates:
+            if candidate and candidate not in values:
+                values.append(candidate)
     return values
+
+
+def _ksa_title_matches(work_title, candidates):
+    normalized = " ".join(str(work_title or "").replace("\xa0", " ").split())
+    normalized = normalized.split(" #", 1)[0].strip()
+    return bool(normalized) and any(normalized == " ".join(str(item or "").split()) for item in candidates or [])
 
 
 def _ksa_bind_record(record, account, owner_user_id, selected_work_id=None):
@@ -189,7 +206,7 @@ def _ksa_bind_record(record, account, owner_user_id, selected_work_id=None):
     titles = set(_ksa_title_values(record))
     matches = []
     for work in works:
-        if work["title"] not in titles or not work["publishedAt"]:
+        if not _ksa_title_matches(work["title"], titles) or not work["publishedAt"]:
             continue
         if abs((work["publishedAt"] - published_at).total_seconds()) <= 24 * 3600:
             matches.append(work)
@@ -225,6 +242,7 @@ def _ksa_bind_record(record, account, owner_user_id, selected_work_id=None):
         "account_id": account["id"],
         "platform_work_id": work["platformWorkId"],
         "platform_work_url": work["platformWorkUrl"],
+        "_ksa_bound_work": work,
     })
     return record, None
 
@@ -390,8 +408,8 @@ def confirm_kuaishou_published_work(task):
         return None
     account = {
         "id": int(account_id),
-        "filePath": task.get("accountFile") or "",
-        "userName": task.get("accountName") or "",
+        "file_path": task.get("accountFile") or "",
+        "user_name": task.get("accountName") or "",
     }
     now = _KsaDateTime.now()
     titles = {
@@ -404,7 +422,7 @@ def confirm_kuaishou_published_work(task):
         )
     matches = [
         work for work in works
-        if work.get("title") in titles and work.get("publishedAt")
+        if _ksa_title_matches(work.get("title"), titles) and work.get("publishedAt")
         and abs((now - work["publishedAt"]).total_seconds()) <= 12 * 3600
         and not work.get("pending")
     ]
@@ -427,7 +445,9 @@ def get_published_video_metrics(platform, publish_record_id, account_id=None, pl
             current = cached[0]
             cache_hit = True
         else:
-            work = _ksa_collect_one(account, owner_user_id, record["platform_work_id"], _ks_parse_datetime(record.get("published_at")))
+            work = record.pop("_ksa_bound_work", None) or _ksa_collect_one(
+                account, owner_user_id, record["platform_work_id"], _ks_parse_datetime(record.get("published_at")),
+            )
             if not work:
                 raise KuaishouAnalyticsStopError("未在快手账号下找到对应作品")
             current = _ksa_save_snapshot(owner_user_id, account["id"], work, record["id"])
@@ -436,7 +456,7 @@ def get_published_video_metrics(platform, publish_record_id, account_id=None, pl
     return {
         "platform": _KSA_PLATFORM,
         "accountId": account["id"],
-        "accountName": account.get("userName") or "",
+        "accountName": account.get("user_name") or "",
         "publishRecordId": record["id"],
         "current": {**current, "derived": _ksa_derived(current)},
         "delta": _ksa_metric_delta(current["metrics"], (previous or {}).get("metrics")),
@@ -459,17 +479,18 @@ def list_account_video_metrics(platform, account_id, from_date=None, to_date=Non
     limit = _ksa_positive_int(limit, 50, 100)
     with _ksa_lock(account["id"]):
         cached = _ksa_latest_snapshots(owner_user_id, account["id"], recent_only=True, from_date=from_date, to_date=to_date)
-        cache_hit = bool(cached)
-        if cached:
-            snapshots = cached[:limit]
-            truncated = len(cached) > limit
-        else:
-            works = _ksa_collect_works(account, owner_user_id, from_date, to_date, limit)
-            truncated = len(works) > limit
-            snapshots = []
-            for work in works[:limit]:
-                local = _ksa_local_context(owner_user_id, account, work)
-                snapshots.append(_ksa_save_snapshot(owner_user_id, account["id"], work, local.get("publishRecordId")))
+        cached_by_work_id = {item["platformWorkId"]: item for item in cached}
+        works = _ksa_collect_works(account, owner_user_id, from_date, to_date, limit)
+        truncated = len(works) > limit
+        snapshots = []
+        for work in works[:limit]:
+            snapshot = cached_by_work_id.get(work["platformWorkId"])
+            if snapshot:
+                snapshots.append(snapshot)
+                continue
+            local = _ksa_local_context(owner_user_id, account, work)
+            snapshots.append(_ksa_save_snapshot(owner_user_id, account["id"], work, local.get("publishRecordId")))
+        cache_hit = bool(cached_by_work_id)
     items = []
     for snapshot in snapshots:
         work = {
@@ -482,7 +503,7 @@ def list_account_video_metrics(platform, account_id, from_date=None, to_date=Non
     return {
         "platform": _KSA_PLATFORM,
         "accountId": account["id"],
-        "accountName": account.get("userName") or "",
+        "accountName": account.get("user_name") or "",
         "fromDate": from_date.isoformat(),
         "toDate": to_date.isoformat(),
         "sampleSize": len(items),

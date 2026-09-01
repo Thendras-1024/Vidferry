@@ -6,6 +6,7 @@ import hashlib as _ks_hashlib
 import json as _ks_json
 import os as _ks_os
 import re as _ks_re
+import time as _ks_time
 from datetime import datetime as _KsDateTime, timezone as _ks_timezone
 from pathlib import Path as _KsPath
 
@@ -18,11 +19,15 @@ _KS_OFFICIAL_LIST_URL = "https://open.kuaishou.com/openapi/photo/list"
 _KS_OFFICIAL_INFO_URL = "https://open.kuaishou.com/openapi/photo/info"
 _KS_RATE_LIMIT_CODES = {100100402, 100100403, 100100404, 200100410}
 _KS_METRIC_KEYS = {
+    "播放量": "views",
     "播放": "views",
     "观看": "views",
+    "点赞量": "likes",
     "点赞": "likes",
+    "评论量": "comments",
     "评论": "comments",
     "分享": "shares",
+    "涨粉量": "followersGained",
     "涨粉": "followersGained",
     "新增粉丝": "followersGained",
     "平均观看时长": "avgWatchDurationSeconds",
@@ -122,7 +127,7 @@ def _ks_metrics_from_text(text):
     source = str(text or "")
     metrics = {key: None for key in _ks_normalize_metrics({})}
     for label, key in sorted(_KS_METRIC_KEYS.items(), key=lambda item: len(item[0]), reverse=True):
-        pattern = rf"{_ks_re.escape(label)}\s*[:：]?\s*(-?\d+(?:\.\d+)?\s*(?:万|亿|w|W|%)?)"
+        pattern = rf"{_ks_re.escape(label)}\s*[:：]?\s*(-?[\d,，]+(?:\.\d+)?\s*(?:万|亿|w|W|%)?)"
         match = _ks_re.search(pattern, source)
         if not match or metrics[key] is not None:
             continue
@@ -149,7 +154,7 @@ def _ks_normalize_work(raw, source):
 
 
 def _ks_token_sidecar(account, owner_user_id):
-    cookie_path = _safe_cookie_path(account["filePath"], owner_user_id=owner_user_id)
+    cookie_path = _safe_cookie_path(account["file_path"], owner_user_id=owner_user_id)
     target = cookie_path.with_name(f"{cookie_path.name}.kuaishou-open.json").resolve()
     if target.parent != cookie_path.parent:
         raise KuaishouOfficialUnavailableError("快手官方 Token 路径无效")
@@ -245,29 +250,34 @@ def _ks_creator_state(page):
 
 def _ks_creator_extract_rows(page):
     raw_rows = page.evaluate("""
-    () => Array.from(document.querySelectorAll('a[href]')).map((link) => {
-      const href = link.href || '';
-      const match = href.match(/(?:photo|work|video|article)[\\/=]([A-Za-z0-9_-]{6,})/i)
-        || href.match(/[?&](?:photoId|photo_id|workId)=([^&]+)/i);
-      if (!match) return null;
-      let row = link;
-      for (let i = 0; i < 5 && row.parentElement; i += 1) {
-        if ((row.parentElement.innerText || '').length <= 1800) row = row.parentElement;
-      }
-      return { photoId: decodeURIComponent(match[1]), workUrl: href,
-        caption: (link.innerText || '').trim(), text: (row.innerText || '').trim() };
-    }).filter(Boolean)
+    () => Array.from(document.querySelectorAll('.article_item')).map((row) => {
+      const text = (row.innerText || '').trim();
+      const mainText = (row.querySelector('.main')?.innerText || text).trim();
+      const published = text.match(/发布于\\s+(20\\d{2}[-/.]\\d{1,2}[-/.]\\d{1,2}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?)/);
+      return {
+        caption: mainText.split(/\\n发布于\\s+/)[0].trim(),
+        createTime: published ? published[1] : null,
+        text,
+      };
+    }).filter((row) => row.caption && row.createTime)
     """)
     works = []
     seen = set()
     for row in raw_rows if isinstance(raw_rows, list) else []:
-        work_id = str(row.get("photoId") or "")
+        text = str(row.get("text") or "")
+        published_at = row.get("createTime")
+        if not published_at:
+            date_match = _ks_re.search(r"(?:20\d{2}[-/.])?\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?", text)
+            published_at = date_match.group(0) if date_match else None
+        row["createTime"] = published_at
+        work_id = str(row.get("photoId") or "").strip()
+        if not work_id and row.get("caption") and published_at:
+            identity = f"{published_at}\n{row['caption']}".encode("utf-8")
+            work_id = f"creator_{_ks_hashlib.sha256(identity).hexdigest()[:24]}"
         if not work_id or work_id in seen:
             continue
         seen.add(work_id)
-        text = str(row.get("text") or "")
-        date_match = _ks_re.search(r"(?:20\d{2}[-/.])?\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?", text)
-        row["createTime"] = date_match.group(0) if date_match else None
+        row["photoId"] = work_id
         row["metrics"] = _ks_metrics_from_text(text)
         works.append(_ks_normalize_work(row, "creator_center"))
     return works
@@ -277,7 +287,7 @@ def _ks_launch_creator(account, owner_user_id):
     from conf import LOCAL_CHROME_PATH as _ks_chrome_path
     from patchright.sync_api import sync_playwright as _ks_sync_playwright
 
-    cookie_path = _safe_cookie_path(account["filePath"], owner_user_id=owner_user_id)
+    cookie_path = _safe_cookie_path(account["file_path"], owner_user_id=owner_user_id)
     if not cookie_path.is_file():
         raise KuaishouAnalyticsStopError("快手账号登录态文件不存在")
     playwright = _ks_sync_playwright().start()
@@ -297,6 +307,11 @@ def _ks_launch_creator(account, owner_user_id):
 
 
 def kuaishou_creator_list_works(account, owner_user_id, from_date, to_date, limit):
+    started_at = _ks_time.perf_counter()
+    backend_logger.info(
+        "kuaishou external call started : provider = creator_center | operation = list_works | account_id = %s | attempt = 1 | timeout_seconds = 60 | fallback = official_unavailable",
+        account["id"],
+    )
     playwright = browser = context = None
     try:
         playwright, browser, context, page = _ks_launch_creator(account, owner_user_id)
@@ -306,7 +321,8 @@ def kuaishou_creator_list_works(account, owner_user_id, from_date, to_date, limi
         works = []
         seen = set()
         for _ in range(10):
-            for work in _ks_creator_extract_rows(page):
+            page_works = _ks_creator_extract_rows(page)
+            for work in page_works:
                 if work["platformWorkId"] in seen:
                     continue
                 if work["publishedAt"] and not (from_date <= work["publishedAt"].date() <= to_date):
@@ -315,7 +331,10 @@ def kuaishou_creator_list_works(account, owner_user_id, from_date, to_date, limi
                 works.append(work)
             if len(works) >= limit + 1:
                 break
-            next_button = page.get_by_text("下一页", exact=True)
+            known_dates = [work["publishedAt"].date() for work in page_works if work.get("publishedAt")]
+            if known_dates and min(known_dates) < from_date:
+                break
+            next_button = page.locator("button.btn-next")
             if not next_button.count() or next_button.is_disabled():
                 break
             next_button.click()
@@ -323,10 +342,23 @@ def kuaishou_creator_list_works(account, owner_user_id, from_date, to_date, limi
             _ks_creator_state(page)
         if not works:
             raise KuaishouAnalyticsStopError("快手创作者中心页面结构已变化，未读取到作品数据")
-        return works[:limit + 1]
-    except KuaishouAnalyticsError:
+        result = works[:limit + 1]
+        backend_logger.info(
+            "kuaishou external call completed : provider = creator_center | operation = list_works | account_id = %s | status = success | count = %s | duration_ms = %s | fallback = official_unavailable",
+            account["id"], len(result), round((_ks_time.perf_counter() - started_at) * 1000),
+        )
+        return result
+    except KuaishouAnalyticsError as exc:
+        backend_logger.warning(
+            "kuaishou external call failed : provider = creator_center | operation = list_works | account_id = %s | status = failed | error_type = %s | duration_ms = %s | fallback = stopped",
+            account["id"], type(exc).__name__, round((_ks_time.perf_counter() - started_at) * 1000),
+        )
         raise
     except Exception as exc:
+        backend_logger.exception(
+            "kuaishou external call failed : provider = creator_center | operation = list_works | account_id = %s | status = failed | error_type = %s | duration_ms = %s | fallback = stopped",
+            account["id"], type(exc).__name__, round((_ks_time.perf_counter() - started_at) * 1000),
+        )
         raise KuaishouAnalyticsStopError(_ks_public_error(exc, "快手创作者中心读取失败")) from exc
     finally:
         if context:
