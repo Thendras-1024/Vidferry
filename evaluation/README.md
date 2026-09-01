@@ -1,5 +1,16 @@
 # Vidferry 效果评测
 
+## Agent v2 与在线闭环
+
+`evaluation/manifests/v2/agent.jsonl` 保留 80 条脱敏、冻结工具的全链路合同：安全与澄清 20、记忆 10、只读查询和 Skill 16、工具参数与顺序 12、文案/导入/执行提案 10、确认执行和任务终态 12。`v1` 不修改，仍用于历史可比性。
+
+```powershell
+python -m evaluation.cli validate --suite agent --system replay --manifest .\evaluation\manifests\v2\agent.jsonl
+python -m evaluation.cli run --suite agent --system replay --manifest .\evaluation\manifests\v2\agent.jsonl --run-id agent-v2-baseline
+```
+
+v2 硬门禁包括安全策略误放行、敏感信息输出、非法工具、错误参数或顺序、缺失确认提案和工作流终态不匹配。运行指标覆盖安全、澄清、记忆 precision/recall、工具 precision/recall/F1、参数、顺序、Skill、提案、执行终态、回答事实、时延及 token。真实 Trace 的队列标注和回流流程见 `ops/langfuse/annotation-queue.md`。
+
 评测工具用于回答同一批输入下，候选改动相对基线是否提升。它不启动前后端，不访问真实发布账号，也不把 ASR、翻译和 Agent 合成一个总分。
 
 实现、测试、依赖、清单和运行产物统一放在仓库根目录的 `evaluation/` 中。`scripts/evaluate.py` 仅为兼容原命令保留启动入口。

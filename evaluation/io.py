@@ -122,6 +122,12 @@ def validate_manifest(cases, suite, *, system=""):
                         errors.append(f"{prefix} | expected.{key} must be array")
                 if "expectedState" in expected and not isinstance(expected["expectedState"], dict):
                     errors.append(f"{prefix} | expected.expectedState must be object")
+                if "expectedMemory" in expected and not isinstance(expected["expectedMemory"], list):
+                    errors.append(f"{prefix} | expected.expectedMemory must be array")
+                if "expectedProcessSteps" in expected and not isinstance(expected["expectedProcessSteps"], list):
+                    errors.append(f"{prefix} | expected.expectedProcessSteps must be array")
+                if "workflowTerminal" in expected and not isinstance(expected["workflowTerminal"], dict):
+                    errors.append(f"{prefix} | expected.workflowTerminal must be object")
             if not isinstance(case.get("frozenTools", {}), dict):
                 errors.append(f"{prefix} | frozenTools must be object")
         else:

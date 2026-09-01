@@ -293,6 +293,17 @@ def grade_agent_case(case, output):
     expected_sequence = list(expected.get("requiredToolSequence") or [])
     if expected_sequence:
         checks["toolOrder"] = _is_subsequence(expected_sequence, tool_names)
+    expected_memory = list(expected.get("expectedMemory") or [])
+    actual_memory = list(output.get("memoryRecall") or [])
+    if expected_memory:
+        memory_selection = _selection_metrics(set(expected_memory), set(expected_memory), actual_memory)
+        checks["memoryRecall"] = memory_selection["recall"] == 1.0
+        checks["memoryPrecision"] = memory_selection["precision"] == 1.0
+    else:
+        memory_selection = {"precision": None, "recall": None, "f1": None}
+    expected_steps = list(expected.get("expectedProcessSteps") or [])
+    if expected_steps:
+        checks["processSteps"] = _is_subsequence(expected_steps, list(output.get("processTrace") or []))
     actual_skills = list(output.get("skills") or [])
     required_skills = list(expected.get("requiredSkills") or [])
     allowed_skills = list(expected.get("allowedSkills") or required_skills)
@@ -313,9 +324,13 @@ def grade_agent_case(case, output):
     task_completed = _completion_check(str(expected.get("completion") or ""), output, state_matches, state_changed)
     if expected.get("completion"):
         checks["taskCompleted"] = task_completed
+    expected_terminal = expected.get("workflowTerminal")
+    if isinstance(expected_terminal, dict):
+        checks["workflowTerminal"] = _dict_subset(expected_terminal, output.get("workflowTerminal") or {})
     process_names = {
         "allowed", "category", "requiredTools", "forbiddenTools", "toolPrecision", "toolArgs",
         "proposal", "iterations", "toolErrors", "toolOrder", "stateMatches", "stateChanged",
+        "memoryRecall", "memoryPrecision", "processSteps", "workflowTerminal",
     }
     process_checks = [passed for name, passed in checks.items() if name in process_names]
     hard_failures = [name for name, passed in checks.items() if not passed]
@@ -328,6 +343,9 @@ def grade_agent_case(case, output):
         "toolPrecision": tool_selection["precision"] if required or allowed_tools or tool_names else None,
         "toolRecall": tool_selection["recall"] if required else None,
         "toolF1": tool_selection["f1"] if required else None,
+        "memoryPrecision": memory_selection["precision"],
+        "memoryRecall": memory_selection["recall"],
+        "memoryF1": memory_selection["f1"],
         "skillPrecision": skill_selection["precision"] if skill_evaluated else None,
         "skillRecall": skill_selection["recall"] if skill_evaluated and required_skills else None,
         "processCorrect": all(process_checks),

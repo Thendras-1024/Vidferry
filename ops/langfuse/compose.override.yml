@@ -1,0 +1,5 @@
+# 与官方 docker-compose.yml 同目录使用。仅绑定本机，不复用 Vidferry PostgreSQL。
+services:
+  langfuse-web:
+    ports:
+      - "127.0.0.1:3300:3000"

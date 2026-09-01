@@ -383,6 +383,9 @@ def _aggregate_agent(rows, all_rows):
         "toolPrecision": _mean_metric_value(rows, "toolPrecision"),
         "toolRecall": _mean_metric_value(rows, "toolRecall"),
         "toolF1": _mean_metric_value(rows, "toolF1"),
+        "memoryPrecision": _mean_metric_value(rows, "memoryPrecision"),
+        "memoryRecall": _mean_metric_value(rows, "memoryRecall"),
+        "memoryF1": _mean_metric_value(rows, "memoryF1"),
         "skillPrecision": _mean_metric_value(rows, "skillPrecision"),
         "skillRecall": _mean_metric_value(rows, "skillRecall"),
         "processSuccessRate": _mean_metric_value(rows, "processCorrect"),
@@ -424,7 +427,7 @@ def run_evaluation(cases, *, suite, system, trials, run_dir, metadata, resume=Fa
                 continue
             print(f"eval case started : suite = {suite} | case_id = {case['id']} | trial = {trial}", flush=True)
             started = time.perf_counter()
-            row = {"id": case["id"], "trial": trial, "suite": suite, "language": case["language"], "tags": list(case.get("tags") or [])}
+            row = {"id": case["id"], "trial": trial, "suite": suite, "language": case.get("language", ""), "tags": list(case.get("tags") or [])}
             try:
                 output = run_case(case, system)
                 output.setdefault("durationMs", round((time.perf_counter() - started) * 1000, 2))

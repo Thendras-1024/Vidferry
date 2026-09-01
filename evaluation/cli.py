@@ -17,6 +17,7 @@ from .io import (
     write_json,
 )
 from .manifests import initialize_manifests
+from .agent_v2 import export_completed_annotations, initialize_v2_manifest
 from .reporting import compare_runs
 from .suites import run_evaluation
 
@@ -58,6 +59,15 @@ def build_parser():
     initialize = commands.add_parser("init", help="生成 v1 标注工作清单")
     initialize.add_argument("--root", type=Path, default=DEFAULT_MANIFEST_ROOT)
     initialize.add_argument("--force", action="store_true")
+
+    initialize_v2 = commands.add_parser("init-agent-v2", help="生成 v2 Agent Golden")
+    initialize_v2.add_argument("--manifest", type=Path)
+    initialize_v2.add_argument("--force", action="store_true")
+
+    annotation_export = commands.add_parser("export-agent-annotations", help="校验已完成的 Langfuse 标注并生成 Golden 候选")
+    annotation_export.add_argument("--source", type=Path, required=True)
+    annotation_export.add_argument("--output", type=Path, required=True)
+    annotation_export.add_argument("--audit", type=Path, required=True)
     return parser
 
 
@@ -183,6 +193,14 @@ def main(argv=None):
             paths = initialize_manifests(args.root, force=args.force)
             print(f"eval manifests initialized : root = {args.root} | files = {len(paths)}")
             return 0
+        if args.command == "init-agent-v2":
+            path = initialize_v2_manifest(args.manifest or DEFAULT_MANIFEST_ROOT.parent / "v2" / "agent.jsonl", force=args.force)
+            print(f"eval agent v2 initialized : manifest = {path}")
+            return 0
+        if args.command == "export-agent-annotations":
+            result = export_completed_annotations(args.source, args.output, args.audit)
+            print(f"eval agent annotations exported : accepted = {result['accepted']} | rejected = {result['rejected']}")
+            return 0 if not result["rejected"] else 2
         if args.command == "validate":
             return _validate(args)
         if args.command == "run":

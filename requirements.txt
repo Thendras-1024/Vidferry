@@ -34,6 +34,7 @@ playwright>=1.53.0
 
 # Agent orchestration
 langgraph==1.2.8
+langfuse>=4,<5
 
 # Feishu long-connection robot
 lark-oapi==1.7.1
