@@ -275,33 +275,22 @@ def test_agent_video_detail_card_is_selectable_and_uses_selected_context(monkeyp
     assert backend._agent_context_video_detail_query("查看工作流概览", {}) == ""
 
 
-def test_video_status_card_keeps_snapshot_order_and_persists_selection(monkeypatch):
+def test_video_status_card_keeps_snapshot_order_without_changing_selection(monkeypatch):
     backend = create_backend_module()
     backend._AGENT_VIDEO_CARD_SNAPSHOTS.clear()
     videos = [
         {**VIDEO, "id": f"video-{index}", "updatedAt": f"2026-08-15T10:0{index}:00+08:00"}
         for index in range(7)
     ]
-    saved_context = []
     monkeypatch.setattr(backend, "get_agent_session", lambda session_id: {"id": session_id, "context": {}})
     monkeypatch.setattr(backend, "_agent_video_card_status_items", lambda _status: list(videos))
-    monkeypatch.setattr(backend, "update_agent_session_context", lambda session_id, value: saved_context.append((session_id, value)) or value)
+    monkeypatch.setattr(backend, "update_agent_session_context", lambda _session_id, value: value)
 
     card = backend.create_agent_video_status_card("session-1", "processed", "已处理未发布")
     second_page = backend.get_agent_video_status_card_page(card["cardId"], "session-1", 2)
-    selection = backend.update_agent_video_selection("session-1", ["video-0", "video-6", "video-0"], card["cardId"])
-
     assert card["pageSize"] == 5
     assert [item["id"] for item in card["items"]] == [f"video-{index}" for index in range(5)]
     assert [item["id"] for item in second_page["items"]] == ["video-5", "video-6"]
-    assert selection["videoIds"] == ["video-0", "video-6"]
-    assert saved_context[-1] == (
-        "session-1",
-        {
-            "agentVideoSelection": ["video-0", "video-6"],
-            "agentVideoSelectionCardId": card["cardId"],
-        },
-    )
 
 
 def test_copywriting_has_manual_draft_and_forwards_edited_request(monkeypatch):

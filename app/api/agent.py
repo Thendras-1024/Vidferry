@@ -13,17 +13,19 @@ def agent_status():
 @app.route('/agents/chat', methods=['POST'])
 def agent_chat():
     payload = request.get_json(silent=True) or {}
-    message = str(payload.get("message") or "").strip()
-    if not message:
-        return jsonify({"code": 400, "msg": "请输入要询问 Agent 的内容", "data": None}), 400
     try:
-        backend_logger.info("Agent 对话开始 session_id=%s", payload.get("sessionId") or "new")
+        message = validate_agent_chat_message(payload.get("message"))
+    except (ValueError, PermissionError) as exc:
+        status_code = 403 if isinstance(exc, PermissionError) else 400
+        return jsonify({"code": status_code, "msg": str(exc), "data": None}), status_code
+    try:
+        backend_logger.info("Agent 对话开始 : session_id = %s", payload.get("sessionId") or "new")
         result = run_agent_chat(
             message,
             session_id=payload.get("sessionId") or "",
             context=payload.get("context") or {},
         )
-        backend_logger.info("Agent 对话完成 session_id=%s", result.get("sessionId") or "new")
+        backend_logger.info("Agent 对话完成 : session_id = %s", result.get("sessionId") or "new")
         return jsonify({
             "code": 200,
             "msg": "success",
@@ -32,17 +34,19 @@ def agent_chat():
     except AgentContextBudgetError as exc:
         return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
     except Exception as exc:
-        backend_logger.exception("Agent 对话失败 session_id=%s", payload.get("sessionId") or "new")
+        backend_logger.exception("Agent 对话失败 : session_id = %s | error_type = unexpected", payload.get("sessionId") or "new")
         return jsonify({"code": 500, "msg": "Agent 对话失败，请稍后重试", "data": None}), 500
 
 
 @app.route('/agents/chat/stream', methods=['POST'])
 def agent_chat_stream():
     payload = request.get_json(silent=True) or {}
-    message = str(payload.get("message") or "").strip()
-    if not message:
-        return jsonify({"code": 400, "msg": "请输入要询问 Agent 的内容", "data": None}), 400
-    backend_logger.info("Agent 流式对话开始 session_id=%s", payload.get("sessionId") or "new")
+    try:
+        message = validate_agent_chat_message(payload.get("message"))
+    except (ValueError, PermissionError) as exc:
+        status_code = 403 if isinstance(exc, PermissionError) else 400
+        return jsonify({"code": status_code, "msg": str(exc), "data": None}), status_code
+    backend_logger.info("Agent 流式对话开始 : session_id = %s", payload.get("sessionId") or "new")
     response = Response(stream_with_context(run_agent_chat_stream(
         message,
         session_id=payload.get("sessionId") or "",
@@ -76,8 +80,26 @@ def confirm_agent_import_proposal_route(proposal_id):
     except ValueError as exc:
         return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
     except Exception as exc:
-        backend_logger.exception("Agent 线索导入失败 proposal_id=%s", proposal_id)
+        backend_logger.exception("Agent 线索导入失败 : proposal_id = %s | error_type = unexpected", proposal_id)
         return jsonify({"code": 500, "msg": "线索导入失败，请稍后重试", "data": None}), 500
+
+
+@app.route('/agents/approvals/<request_id>/resolve', methods=['POST'])
+def resolve_agent_approval_route(request_id):
+    payload = request.get_json(silent=True) or {}
+    session_id = str(payload.get("sessionId") or "").strip()
+    choice = str(payload.get("choice") or "").strip()
+    input_value = str(payload.get("input") or "").strip()
+    if not session_id:
+        return jsonify({"code": 400, "msg": "缺少 Agent 会话标识", "data": None}), 400
+    try:
+        result = _agent_resolve_approval_request(request_id, session_id, choice, input_value)
+        return jsonify({"code": 200, "msg": "审批已记录", "data": result}), 200
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception:
+        backend_logger.exception("Agent approval resolve failed : request_id = %s", request_id)
+        return jsonify({"code": 500, "msg": "审批处理失败，请稍后重试", "data": None}), 500
 
 
 @app.route('/agents/execution-proposals/<proposal_id>/confirm', methods=['POST'])
@@ -86,6 +108,7 @@ def confirm_agent_execution_proposal_route(proposal_id):
     session_id = str(payload.get("sessionId") or "").strip()
     targets = payload.get("targets")
     video_ids = payload.get("videoIds")
+    processing_options = payload.get("processingOptions")
     scheduled_at = str(payload.get("scheduledAt") or "").strip()
     if not session_id:
         return jsonify({"code": 400, "msg": "缺少 Agent 会话标识", "data": None}), 400
@@ -93,18 +116,22 @@ def confirm_agent_execution_proposal_route(proposal_id):
         return jsonify({"code": 400, "msg": "发布目标格式不正确", "data": None}), 400
     if video_ids is not None and not isinstance(video_ids, list):
         return jsonify({"code": 400, "msg": "视频选择格式不正确", "data": None}), 400
+    if processing_options is not None and not isinstance(processing_options, dict):
+        return jsonify({"code": 400, "msg": "处理参数格式不正确", "data": None}), 400
     try:
-        result = confirm_agent_execution_proposal(proposal_id, session_id, targets, scheduled_at, video_ids)
+        result = confirm_agent_execution_proposal(
+            proposal_id, session_id, targets, scheduled_at, video_ids, processing_options,
+        )
         backend_logger.info(
-            "Agent 执行提案已确认 proposal_id=%s session_id=%s action=%s",
-            proposal_id, session_id, result.get("action"),
+            "Agent 执行提案已确认 : proposal_id = %s | session_id = %s | action = %s | video_count = %s",
+            proposal_id, session_id, result.get("action"), len(result.get("items") or []),
         )
         return jsonify({"code": 200, "msg": result.get("message") or "任务已创建", "data": result}), 200
     except (ValueError, WorkflowConflictError, AgentGuardError) as exc:
         status = 409 if isinstance(exc, WorkflowConflictError) else getattr(exc, "status_code", 400)
         return jsonify({"code": status, "msg": str(exc), "data": None}), status
     except Exception as exc:
-        backend_logger.exception("Agent 执行提案确认失败 proposal_id=%s", proposal_id)
+        backend_logger.exception("Agent 执行提案确认失败 : proposal_id = %s", proposal_id)
         return jsonify({"code": 500, "msg": "执行提案确认失败，请稍后重试", "data": None}), 500
 
 
@@ -186,19 +213,35 @@ def agent_video_status_card_page(card_id):
         return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
 
 
-@app.route('/agents/sessions/<session_id>/video-selection', methods=['PUT'])
-def update_agent_video_selection_route(session_id):
+@app.route('/agents/video-selection', methods=['PUT'])
+def update_agent_video_selection_route():
     payload = request.get_json(silent=True) or {}
     try:
-        result = update_agent_video_selection(session_id, payload.get("videoIds"), payload.get("cardId"))
+        result = update_agent_video_selection(payload.get("videoIds"))
         backend_logger.info(
-            "Agent 视频选择已更新 : session_id = %s | count = %s",
-            session_id,
+            "Agent 视频选择已更新 : owner_user_id = %s | count = %s",
+            _agent_current_user_id(),
             len(result.get("videoIds") or []),
         )
         return jsonify({"code": 200, "msg": "视频选择已更新", "data": result}), 200
-    except ValueError as exc:
-        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except (ValueError, PermissionError) as exc:
+        status_code = 403 if isinstance(exc, PermissionError) else 400
+        return jsonify({"code": status_code, "msg": str(exc), "data": None}), status_code
+
+
+@app.route('/agents/video-selection', methods=['GET'])
+def get_agent_video_selection_route():
+    try:
+        result = get_agent_video_selection_details()
+        backend_logger.info(
+            "Agent 视频选择已读取 : owner_user_id = %s | count = %s",
+            _agent_current_user_id(),
+            len(result.get("videoIds") or []),
+        )
+        return jsonify({"code": 200, "msg": "success", "data": result}), 200
+    except (ValueError, PermissionError) as exc:
+        status_code = 403 if isinstance(exc, PermissionError) else 400
+        return jsonify({"code": status_code, "msg": str(exc), "data": None}), status_code
 
 
 @app.route('/agents/videos/<video_id>/thumbnail', methods=['GET'])
@@ -231,6 +274,67 @@ def agent_sessions():
         return jsonify({"code": 400, "msg": f"读取 Agent 会话列表失败: {str(exc)}", "data": None}), 400
     except Exception as exc:
         return jsonify({"code": 500, "msg": "读取 Agent 会话列表失败，请稍后重试", "data": None}), 500
+
+
+@app.route('/agents/memories', methods=['GET'])
+def agent_memories():
+    try:
+        data = list_agent_memory(
+            request.args.get("type", ""),
+            request.args.get("limit", 50),
+            include_inactive=True,
+        )
+        return jsonify({"code": 200, "msg": "success", "data": {"items": data}}), 200
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception:
+        backend_logger.exception("agent memory list failed : error_type = unexpected")
+        return jsonify({"code": 500, "msg": "读取长期记忆失败，请稍后重试", "data": None}), 500
+
+
+@app.route('/agents/memories', methods=['POST'])
+def create_agent_memory_route():
+    payload = request.get_json(silent=True) or {}
+    try:
+        item = create_agent_memory(payload, source_type="user_form")
+        return jsonify({"code": 200, "msg": "长期记忆已保存", "data": item}), 200
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception:
+        backend_logger.exception("agent memory create failed : error_type = unexpected")
+        return jsonify({"code": 500, "msg": "保存长期记忆失败，请稍后重试", "data": None}), 500
+
+
+@app.route('/agents/memories/<int:memory_id>', methods=['PUT'])
+def update_agent_memory_route(memory_id):
+    payload = request.get_json(silent=True) or {}
+    try:
+        item = update_agent_memory(memory_id, payload, expected_version=payload.get("version"))
+        return jsonify({"code": 200, "msg": "长期记忆已更新", "data": item}), 200
+    except AgentMemoryConflictError as exc:
+        return jsonify({"code": 409, "msg": str(exc), "data": None}), 409
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception:
+        backend_logger.exception("agent memory update failed : memory_id = %s | error_type = unexpected", memory_id)
+        return jsonify({"code": 500, "msg": "更新长期记忆失败，请稍后重试", "data": None}), 500
+
+
+@app.route('/agents/memories/<int:memory_id>', methods=['DELETE'])
+def delete_agent_memory_route(memory_id):
+    payload = request.get_json(silent=True) or {}
+    try:
+        deleted = delete_agent_memory(memory_id, expected_version=payload.get("version"))
+        if not deleted:
+            return jsonify({"code": 404, "msg": "长期记忆不存在", "data": None}), 404
+        return jsonify({"code": 200, "msg": "长期记忆已删除", "data": {"id": memory_id, "deleted": True}}), 200
+    except AgentMemoryConflictError as exc:
+        return jsonify({"code": 409, "msg": str(exc), "data": None}), 409
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception:
+        backend_logger.exception("agent memory delete failed : memory_id = %s | error_type = unexpected", memory_id)
+        return jsonify({"code": 500, "msg": "删除长期记忆失败，请稍后重试", "data": None}), 500
 
 
 @app.route('/agents/sessions/<session_id>', methods=['GET'])

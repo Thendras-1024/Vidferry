@@ -6,6 +6,7 @@ import { mergeAndSortAgentSessions } from '@/utils/agentSessions'
 import { clearUserWorkspaceStorage, removeLegacyWorkspaceStorage, userWorkspaceStorageKey } from '@/utils/userWorkspaceStorage'
 
 const AGENT_MESSAGE_PAGE_SIZE = 12
+const AGENT_MESSAGE_MAX_CHARS = 1000
 const AGENT_SESSION_ID_KEY = 'agent-session-id'
 const AGENT_SESSION_META_KEY = 'agent-session-meta'
 const PAGE_TITLES = {
@@ -31,6 +32,8 @@ const readSessionMeta = userId => {
   }
 }
 
+const copyExecutionProcessingOptions = proposal => ({ ...(proposal?.processingOptions || {}) })
+
 export function useAgentWorkspace({ route, router }) {
   const agentDrawerVisible = ref(false)
   const agentLoading = ref(false)
@@ -48,7 +51,7 @@ export function useAgentWorkspace({ route, router }) {
   const agentVideoContext = ref(null)
   const agentIncludeVideoContext = ref(false)
   const agentVideoSelection = ref([])
-  const agentVideoSelectionCardId = ref('')
+  const agentVideoSelectionItems = ref([])
   const agentHistoryVisible = ref(false)
   const agentHistoryLoading = ref(false)
   const agentHistory = ref([])
@@ -78,6 +81,11 @@ export function useAgentWorkspace({ route, router }) {
   const currentAgentTitle = computed(() => (
     agentCurrentSession.value?.title || agentSessionMeta.value[agentSessionId.value]?.title || (agentSessionId.value ? '当前对话' : '新对话')
   ))
+  const hasPendingAgentApproval = computed(() => agentMessages.value.some(item => item.approvalRequest?.status === 'pending'))
+  const isCurrentAgentApproval = message => {
+    const pending = [...agentMessages.value].reverse().find(item => item.approvalRequest?.status === 'pending')
+    return pending?.id === message?.id
+  }
   const sortedAgentHistory = computed(() => mergeAndSortAgentSessions(agentHistory.value, agentSessionMeta.value))
   const agentContextLabel = computed(() => PAGE_TITLES[route.path] || route.meta?.title || route.name || route.path)
   const agentContextUsageLabel = computed(() => {
@@ -99,10 +107,24 @@ export function useAgentWorkspace({ route, router }) {
   let agentCompactionTimer = null
   const agentTaskPollers = new Map()
   const candidateAnalysisPollers = new Map()
+  let agentInputLimitNotified = false
 
   const formatTokenCount = value => {
     const amount = Number(value || 0)
     return amount >= 1000 ? `${(amount / 1000).toFixed(amount >= 100000 ? 0 : 1)}k` : String(amount)
+  }
+
+  const limitAgentInput = value => {
+    const characters = Array.from(String(value || ''))
+    if (characters.length <= AGENT_MESSAGE_MAX_CHARS) {
+      agentInputLimitNotified = false
+      return
+    }
+    agentInput.value = characters.slice(0, AGENT_MESSAGE_MAX_CHARS).join('')
+    if (!agentInputLimitNotified) {
+      agentInputLimitNotified = true
+      ElMessage.warning(`输入内容不能超过 ${AGENT_MESSAGE_MAX_CHARS} 个字符，已保留前 ${AGENT_MESSAGE_MAX_CHARS} 个字符。`)
+    }
   }
 
   const setAgentCompaction = payload => {
@@ -122,14 +144,31 @@ export function useAgentWorkspace({ route, router }) {
     }
   }
 
+  const applyAgentVideoSelection = selection => {
+    const payload = selection || {}
+    agentVideoSelection.value = Array.isArray(payload.videoIds) ? payload.videoIds : []
+    agentVideoSelectionItems.value = Array.isArray(payload.items) ? payload.items : []
+  }
+
+  const refreshAgentVideoSelection = async () => {
+    try {
+      const response = await agentApi.getVideoSelection()
+      applyAgentVideoSelection(response?.data)
+    } catch (error) {
+      console.warn('读取 Agent 视频选择失败:', error)
+    }
+  }
+
   const refreshAgentSession = async sessionId => {
     if (!sessionId) return
-    const response = await agentApi.getSession(sessionId)
+    const [response, selectionResponse] = await Promise.all([
+      agentApi.getSession(sessionId),
+      agentApi.getVideoSelection().catch(() => null)
+    ])
     if (sessionId !== agentSessionId.value || !response?.data) return
     agentCurrentSession.value = response.data
     agentContextStats.value = response.data.contextStats || null
-    agentVideoSelection.value = Array.isArray(response.data.context?.agentVideoSelection) ? response.data.context.agentVideoSelection : []
-    agentVideoSelectionCardId.value = response.data.context?.agentVideoSelectionCardId || ''
+    applyAgentVideoSelection(selectionResponse?.data)
   }
 
   const currentAgentContext = computed(() => ({
@@ -138,9 +177,7 @@ export function useAgentWorkspace({ route, router }) {
     pageTitle: PAGE_TITLES[route.path] || route.meta?.title || route.name || route.path,
     videoSelection: agentVideoSelection.value
   }))
-  const agentVideoSelectionForCard = card => (
-    card?.cardId === agentVideoSelectionCardId.value ? agentVideoSelection.value : []
-  )
+  const agentVideoSelectionForCard = () => agentVideoSelection.value
 
   const scrollAgentMessages = async () => {
     await nextTick()
@@ -285,6 +322,8 @@ export function useAgentWorkspace({ route, router }) {
       context: message.context || {},
       cards: message.context?.cards || [],
       actions: message.context?.actions || [],
+      approvalRequest: message.context?.approvalRequest || null,
+      approvalSubmitting: false,
       importProposal,
       selectedCandidateIds: proposalConfirmed ? (importProposal.selectedIds || []) : (importProposal?.items || []).map(item => item.id),
       selectedImportAccountIds: proposalConfirmed ? (importProposal.selectedAccountIds || []) : defaultImportAccountIds(importProposal),
@@ -297,7 +336,7 @@ export function useAgentWorkspace({ route, router }) {
       executionProposal,
       selectedExecutionAccountIds: executionConfirmed ? (executionProposal.selectedAccountIds || []) : defaultExecutionAccountIds(executionProposal),
       executionScheduledAt: executionProposal?.scheduledAt || '',
-      executionProcessingOptions: { watermarkEnabled: Boolean(executionProposal?.processingOptions?.watermarkEnabled), commentBurnEnabled: Boolean(executionProposal?.processingOptions?.commentBurnEnabled) },
+      executionProcessingOptions: copyExecutionProcessingOptions(executionProposal),
       executed: executionConfirmed,
       executionResult: executionConfirmed ? (executionProposal.resultMessage || '该确认已完成。') : '',
       imported: proposalConfirmed,
@@ -325,7 +364,7 @@ export function useAgentWorkspace({ route, router }) {
   }
 
   const agentStorageKey = name => userWorkspaceStorageKey(activeUserId.value, name)
-  const resetAgentWorkspaceState = () => {
+  const resetAgentWorkspaceState = ({ preserveVideoSelection = false } = {}) => {
     agentSessionId.value = ''
     restoreSequence += 1
     agentSessionRestoreLoading.value = false
@@ -338,8 +377,7 @@ export function useAgentWorkspace({ route, router }) {
     agentRetryContext.value = null
     agentVideoContext.value = null
     agentIncludeVideoContext.value = false
-    agentVideoSelection.value = []
-    agentVideoSelectionCardId.value = ''
+    if (!preserveVideoSelection) applyAgentVideoSelection()
     agentCurrentSession.value = null
     agentContextStats.value = null
     agentContextDetailsVisible.value = false
@@ -354,6 +392,7 @@ export function useAgentWorkspace({ route, router }) {
     resetAgentWorkspaceState()
     agentSessionId.value = localStorage.getItem(agentStorageKey(AGENT_SESSION_ID_KEY)) || ''
     agentSessionMeta.value = readSessionMeta(nextUserId)
+    void refreshAgentVideoSelection()
   }
   const clearAgentWorkspace = () => {
     if (activeUserId.value) clearUserWorkspaceStorage(activeUserId.value)
@@ -375,9 +414,10 @@ export function useAgentWorkspace({ route, router }) {
     restoringSessionId = sessionId
     agentSessionRestoreLoading.value = true
     try {
-      const [messagesResponse, sessionResponse] = await Promise.all([
+      const [messagesResponse, sessionResponse, selectionResponse] = await Promise.all([
         agentApi.getMessages(sessionId, AGENT_MESSAGE_PAGE_SIZE),
-        agentApi.getSession(sessionId)
+        agentApi.getSession(sessionId),
+        agentApi.getVideoSelection().catch(() => null)
       ])
       if (sequence !== restoreSequence || sessionId !== agentSessionId.value) return
       if (!allowExternal && sessionResponse?.data?.source === 'feishu') {
@@ -386,10 +426,7 @@ export function useAgentWorkspace({ route, router }) {
       }
       agentCurrentSession.value = sessionResponse?.data || agentCurrentSession.value
       agentContextStats.value = sessionResponse?.data?.contextStats || null
-      agentVideoSelection.value = Array.isArray(sessionResponse?.data?.context?.agentVideoSelection)
-        ? sessionResponse.data.context.agentVideoSelection
-        : []
-      agentVideoSelectionCardId.value = sessionResponse?.data?.context?.agentVideoSelectionCardId || ''
+      applyAgentVideoSelection(selectionResponse?.data)
       agentMessages.value = (messagesResponse?.data?.items || []).map(mapAgentHistoryMessage)
       agentMessages.value.forEach(message => {
         watchAgentWorkflowTasks(message)
@@ -449,7 +486,7 @@ export function useAgentWorkspace({ route, router }) {
   }
 
   const newAgentConversation = () => {
-    resetAgentWorkspaceState()
+    resetAgentWorkspaceState({ preserveVideoSelection: true })
     const storageKey = agentStorageKey(AGENT_SESSION_ID_KEY)
     if (storageKey) localStorage.removeItem(storageKey)
   }
@@ -472,9 +509,10 @@ export function useAgentWorkspace({ route, router }) {
 
   const sendAgentMessage = async (content = '', extraContext = {}) => {
     const message = String(content || agentInput.value || '').trim()
-    if (!message || agentLoading.value || agentSessionReadonly.value) return
+    if (!message || agentLoading.value || agentSessionReadonly.value || hasPendingAgentApproval.value) return
     if (route.path !== '/') await router.push('/')
     agentInput.value = ''
+    agentInputLimitNotified = false
     const context = { ...currentAgentContext.value, ...(content ? {} : agentRetryContext.value || {}), ...extraContext }
     const selectedVideoContext = extraContext.videoContext || (agentVideoContext.value && agentIncludeVideoContext.value ? agentVideoContext.value : null)
     if (selectedVideoContext) context.videoContext = selectedVideoContext
@@ -499,12 +537,9 @@ export function useAgentWorkspace({ route, router }) {
           responseMessage.error = false
           responseMessage.content = payload.answer || responseMessage.content || '我暂时没有查到结果。'
           responseMessage.cards = payload.cards || []
-          const statusCard = responseMessage.cards.find(card => card?.type === 'video_status' && card?.cardId)
-          if (statusCard) {
-            agentVideoSelection.value = []
-            agentVideoSelectionCardId.value = statusCard.cardId
-          }
           responseMessage.actions = payload.actions || []
+          responseMessage.approvalRequest = payload.approvalRequest || null
+          responseMessage.approvalSubmitting = false
           responseMessage.importProposal = payload.importProposal || null
           responseMessage.selectedCandidateIds = (payload.importProposal?.items || []).map(item => item.id)
           responseMessage.selectedImportAccountIds = defaultImportAccountIds(payload.importProposal)
@@ -516,7 +551,7 @@ export function useAgentWorkspace({ route, router }) {
           responseMessage.executionProposal = payload.executionProposal || null
           responseMessage.selectedExecutionAccountIds = defaultExecutionAccountIds(payload.executionProposal)
           responseMessage.executionScheduledAt = ''
-          responseMessage.executionProcessingOptions = { watermarkEnabled: Boolean(payload.executionProposal?.processingOptions?.watermarkEnabled), commentBurnEnabled: Boolean(payload.executionProposal?.processingOptions?.commentBurnEnabled) }
+          responseMessage.executionProcessingOptions = copyExecutionProcessingOptions(payload.executionProposal)
           responseMessage.agentTasks = []
           responseMessage.executionProposal = payload.executionProposal || null
           responseMessage.selectedExecutionVideoIds = payload.executionProposal?.videoIds || []
@@ -552,14 +587,12 @@ export function useAgentWorkspace({ route, router }) {
     await sendAgentMessage(`查看视频“${videoContext.title || videoContext.videoId}”的完整信息和待发布稿。`, { videoContext })
   }
 
-  const updateAgentVideoSelection = async (videoIds, cardId) => {
-    if (!agentSessionId.value || agentLoading.value || agentSessionReadonly.value) return
+  const updateAgentVideoSelection = async videoIds => {
+    if (agentLoading.value) return
     const normalized = [...new Set((videoIds || []).map(item => String(item || '').trim()).filter(Boolean))]
-    const resolvedCardId = cardId || agentVideoSelectionCardId.value
     try {
-      const response = await agentApi.updateVideoSelection(agentSessionId.value, normalized, resolvedCardId)
-      agentVideoSelection.value = response?.data?.videoIds || normalized
-      agentVideoSelectionCardId.value = normalized.length ? resolvedCardId : ''
+      const response = await agentApi.updateVideoSelection(normalized)
+      applyAgentVideoSelection(response?.data || { videoIds: normalized })
       agentMessages.value.forEach(message => {
         const proposal = message.copywritingProposal
         if (proposal && ['selecting_video', 'ready'].includes(proposal.status)) {
@@ -567,22 +600,15 @@ export function useAgentWorkspace({ route, router }) {
           proposal.resultMessage = '视频选择已变更，请重新生成文案提案。'
         }
       })
-      if (agentCurrentSession.value) {
-        agentCurrentSession.value = {
-          ...agentCurrentSession.value,
-          context: {
-            ...(agentCurrentSession.value.context || {}),
-            agentVideoSelection: agentVideoSelection.value,
-            agentVideoSelectionCardId: agentVideoSelectionCardId.value
-          }
-        }
-      }
     } catch (error) {
       ElMessage.error(error?.message || '保存视频选择失败')
     }
   }
 
   const clearAgentVideoSelection = () => updateAgentVideoSelection([])
+  const removeAgentVideoSelection = videoId => updateAgentVideoSelection(
+    agentVideoSelection.value.filter(item => item !== videoId)
+  )
 
   const loadAgentVideoStatusCardPage = async (message, card, page) => {
     if (!message || !card?.cardId || !agentSessionId.value || agentLoading.value) return
@@ -637,8 +663,7 @@ export function useAgentWorkspace({ route, router }) {
     agentRetryContext.value = null
     agentVideoContext.value = null
     agentIncludeVideoContext.value = false
-    agentVideoSelection.value = Array.isArray(session.context?.agentVideoSelection) ? session.context.agentVideoSelection : []
-    agentVideoSelectionCardId.value = session.context?.agentVideoSelectionCardId || ''
+    await refreshAgentVideoSelection()
     if (route.path !== '/') await router.push('/')
     await restoreAgentMessages({ allowExternal: true })
   }
@@ -715,6 +740,34 @@ export function useAgentWorkspace({ route, router }) {
       agentDrawerVisible.value = false
     } catch (_) {
       // 用户取消导航不需要提示。
+    }
+  }
+
+  const resolveAgentApproval = async (message, selection) => {
+    const request = message?.approvalRequest
+    if (!request?.requestId || request.status !== 'pending' || message.approvalSubmitting || !agentSessionId.value) return
+    message.approvalSubmitting = true
+    try {
+      const response = await agentApi.resolveApproval(request.requestId, {
+        sessionId: agentSessionId.value,
+        choice: selection?.choice || '',
+        input: selection?.input || ''
+      })
+      const data = response?.data || {}
+      message.approvalRequest = { ...request, status: 'resolved' }
+      if (data.shouldResume !== false) {
+        await sendAgentMessage(data.resumeMessage || '继续执行刚才的任务', {
+          approvalResolution: {
+            requestId: request.requestId,
+            choice: data.choice,
+            value: data.value
+          }
+        })
+      }
+    } catch (error) {
+      ElMessage.error(error?.message || '审批处理失败')
+    } finally {
+      message.approvalSubmitting = false
     }
   }
 
@@ -871,11 +924,6 @@ export function useAgentWorkspace({ route, router }) {
   const confirmAgentExecution = async message => {
     const proposal = message?.executionProposal
     if (!canConfirmAgentExecution(message) || !agentSessionId.value) return
-    try {
-      await ElMessageBox.confirm(`将对 ${message.selectedExecutionVideoIds.length} 个视频执行“${proposal.actionLabel}”。`, '确认执行', { confirmButtonText: '确认执行', cancelButtonText: '取消', type: 'warning' })
-    } catch {
-      return
-    }
     message.executing = true
     try {
       const response = await agentApi.confirmExecutionProposal(proposal.proposalId, {
@@ -887,6 +935,10 @@ export function useAgentWorkspace({ route, router }) {
       })
       message.executed = true
       proposal.status = 'confirmed'
+      if (proposal.requiresProcessingOptions && response?.data?.processingOptions) {
+        message.executionProcessingOptions = copyExecutionProcessingOptions(response.data)
+        proposal.processingOptions = copyExecutionProcessingOptions(response.data)
+      }
       message.executionResult = response?.data?.message || `${proposal.actionLabel}任务已创建。`
       completeAgentTaskPlan(message, message.executionResult)
       const jobs = response?.data?.jobs || (response?.data?.job ? [response.data.job] : [])
@@ -968,14 +1020,14 @@ export function useAgentWorkspace({ route, router }) {
   return {
     agentDrawerVisible, agentLoading, agentInput, agentSessionId, agentMessages, agentMessagesRef,
     agentOlderMessagesLoading, agentHasOlderMessages, agentMessagesBeforeId, agentSessionRestoreLoading,
-    agentInputRef, agentRetryContext, agentVideoContext, agentIncludeVideoContext, agentVideoSelection, agentHistoryVisible,
+    agentInputRef, agentRetryContext, agentVideoContext, agentIncludeVideoContext, agentVideoSelection, agentVideoSelectionItems, agentHistoryVisible,
     agentHistoryLoading, agentHistory, agentHistoryRange, agentHistorySource, agentHistoryQuery,
     agentFiltersVisible, agentCurrentSession, agentContextStats, agentContextDetailsVisible, agentCompaction, agentContextUsageLabel, agentCompactionElapsedSeconds, agentSessionSource, agentSessionSourceLabel, agentSessionReadonly,
-    agentQuickQuestions, workspaceTitle, currentAgentTitle, sortedAgentHistory, agentContextLabel, currentAgentContext, agentVideoSelectionForCard,
+    agentQuickQuestions, workspaceTitle, currentAgentTitle, hasPendingAgentApproval, isCurrentAgentApproval, sortedAgentHistory, agentContextLabel, currentAgentContext, agentVideoSelectionForCard,
     scrollAgentMessages, loadOlderAgentMessages, handleAgentMessagesScroll, newAgentConversation, startAgentConversation, activateAgentWorkspace, clearAgentWorkspace,
-    sendAgentMessage, selectAgentVideoCard, updateAgentVideoSelection, clearAgentVideoSelection, loadAgentVideoStatusCardPage, showAgentMessageTools, copyAgentMessage, loadAgentHistory, openAgentHistory, openAgentWorkbench,
+    sendAgentMessage, limitAgentInput, selectAgentVideoCard, updateAgentVideoSelection, removeAgentVideoSelection, clearAgentVideoSelection, loadAgentVideoStatusCardPage, showAgentMessageTools, copyAgentMessage, loadAgentHistory, openAgentHistory, openAgentWorkbench,
     selectAgentSession, compactCurrentAgentSession, handleAgentSessionCommand, removeAgentSession, prepareAgentRetry, handleAgentInputKeydown,
-    confirmAgentAction, handleAskAgentEvent,
+    confirmAgentAction, resolveAgentApproval, handleAskAgentEvent,
     normalizeImportAccountSelection, canConfirmAgentImport, confirmAgentImport,
     canConfirmCandidateAnalysis, confirmCandidateAnalysis,
     normalizeExecutionAccountSelection, canConfirmAgentExecution, confirmAgentExecution,

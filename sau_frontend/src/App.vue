@@ -165,10 +165,19 @@
                 <strong>{{ workspaceTitle }}</strong>
               </div>
             </div>
+            <div v-if="route.path === '/'" class="agent-header-title" :title="currentAgentTitle">{{ currentAgentTitle }}</div>
             <div class="workspace-header-actions">
               <el-button v-if="route.path === '/youtube-research'" plain @click="router.push('/workflow-settings')">
                 <el-icon><Setting /></el-icon><span>处理配置</span>
               </el-button>
+              <div v-if="route.path === '/'" class="agent-header-status" role="status">
+                <span class="status-pulse" :class="{ 'is-warning': agentConfigWarning }" />
+                <span class="agent-header-status-label">{{ agentConfigWarning ? '配置待检查' : 'Agent 在线' }}</span>
+                <el-tag size="small" effect="plain" :type="agentSessionSource === 'feishu' ? 'success' : 'info'">{{ agentSessionSourceLabel }}</el-tag>
+                <el-tooltip content="管理长期记忆" placement="bottom">
+                  <el-button text circle aria-label="管理长期记忆" @click="agentMemoryVisible = true"><el-icon><CollectionTag /></el-icon></el-button>
+                </el-tooltip>
+              </div>
               <el-tooltip :content="isDarkTheme ? '切换浅色模式' : '切换深色模式'" placement="bottom">
                 <el-button
                   class="theme-toggle-button"
@@ -348,8 +357,10 @@
             :show-page="route.path === '/'"
             :agent-config-warning="agentConfigWarning"
             :format-agent-session-time="formatAgentSessionTime"
+            @open-memory="agentMemoryVisible = true"
           />
           <router-view v-if="route.path !== '/'" />
+          <AgentMemoryManager v-model="agentMemoryVisible" />
         </el-main>
       </el-container>
     </el-container>
@@ -362,7 +373,7 @@ import { ElNotification } from 'element-plus'
 import {
   HomeFilled, User, DataAnalysis, ArrowDown,
   Fold, Picture, Upload, Search, Bell, Setting, ChatDotRound, DocumentCopy, Loading, Plus, RefreshRight, Clock, Delete, DocumentChecked, Cpu, Moon, Sunny,
-  MoreFilled, Top, Promotion, VideoPlay
+  MoreFilled, Top, Promotion, VideoPlay, CollectionTag
 } from '@element-plus/icons-vue'
 import { accountApi } from '@/api/account'
 import { commonApi } from '@/api/common'
@@ -373,6 +384,7 @@ import { useAppStore } from '@/stores/app'
 import { useNotificationStore } from '@/stores/notification'
 import { useUserStore } from '@/stores/user'
 import TaskCenter from '@/components/TaskCenter.vue'
+import AgentMemoryManager from '@/components/AgentMemoryManager.vue'
 import AgentWorkspace from '@/components/AgentWorkspace.vue'
 import { useAgentWorkspace } from '@/composables/useAgentWorkspace'
 const route = useRoute()
@@ -418,6 +430,7 @@ const notificationMessages = computed(() => (
   showNotificationHistory.value ? notificationStore.historyMessages : notificationStore.visibleMessages
 ))
 const agentWorkspace = useAgentWorkspace({ route, router })
+const agentMemoryVisible = ref(false)
 const {
   agentDrawerVisible, agentLoading, agentInput, agentSessionId, agentMessages, agentMessagesRef,
   agentOlderMessagesLoading, agentHasOlderMessages, agentMessagesBeforeId, agentSessionRestoreLoading,

@@ -167,7 +167,7 @@ def list_agent_today_processed_videos(now=None):
     return candidates
 
 
-def _agent_copywriting_new_proposal(session_id, message, candidates):
+def _agent_copywriting_new_proposal(session_id, message, candidates, selection_video_ids=None):
     proposal_id = _secrets.token_urlsafe(18)
     proposal = {
         "proposalId": proposal_id,
@@ -175,6 +175,8 @@ def _agent_copywriting_new_proposal(session_id, message, candidates):
         "status": "selecting_video",
         "request": str(message or "").strip(),
         "candidates": candidates,
+        "selectionScoped": bool(selection_video_ids),
+        "selectionVideoIds": [str(video_id) for video_id in selection_video_ids or [] if str(video_id)],
         "selectedVideoId": "",
         "selectedVideoIds": [],
         "currentIndex": 0,
@@ -223,6 +225,18 @@ def _agent_copywriting_get_proposal(proposal_id, session_id):
         if not proposal or proposal.get("sessionId") != session_id:
             raise ValueError("文案提案已失效，请重新让 Agent 生成。")
         return proposal
+
+
+def _agent_copywriting_assert_selection_current(proposal):
+    if not proposal.get("selectionScoped"):
+        return
+    proposed_selection = {str(item) for item in proposal.get("selectionVideoIds") or [] if str(item)}
+    current_selection = {str(item) for item in get_agent_video_selection() if str(item)}
+    if proposed_selection and proposed_selection == current_selection:
+        return
+    proposal["status"] = "expired"
+    proposal["resultMessage"] = "视频选择已变更，请重新生成文案提案。"
+    raise ValueError(proposal["resultMessage"])
 
 
 def invalidate_agent_copywriting_selection(session_id):
@@ -276,7 +290,7 @@ def create_agent_copywriting_proposal(session_id, message, page_context):
             "message": "已选视频中没有已处理视频，请重新选择。",
                 "candidates": [],
             }
-        proposal = _agent_copywriting_new_proposal(session_id, message, candidates)
+        proposal = _agent_copywriting_new_proposal(session_id, message, candidates, selected_ids)
         proposal_id = proposal["proposalId"]
         with _AGENT_COPYWRITING_PROPOSALS_LOCK:
             stored = _AGENT_COPYWRITING_PROPOSALS.get(proposal_id)
@@ -354,6 +368,7 @@ def _agent_copywriting_manual_draft(snapshot):
 
 def generate_agent_copywriting_candidates(proposal_id, session_id, video_id, request=None):
     proposal = _agent_copywriting_get_proposal(proposal_id, session_id)
+    _agent_copywriting_assert_selection_current(proposal)
     if proposal.get("status") not in {"selecting_video", "ready"}:
         raise ValueError("该文案提案不能继续生成候选。")
     if request is not None:
@@ -398,6 +413,8 @@ def generate_agent_copywriting_candidates(proposal_id, session_id, video_id, req
             "request": proposal.get("request") or "",
             "currentIndex": int(proposal.get("currentIndex") or 0),
             "selectedVideoIds": proposal.get("selectedVideoIds") or [video_id],
+            "selectionScoped": bool(proposal.get("selectionScoped")),
+            "selectionVideoIds": proposal.get("selectionVideoIds") or [],
             "expiresAt": public["expiresAt"],
         },
     )
@@ -406,6 +423,7 @@ def generate_agent_copywriting_candidates(proposal_id, session_id, video_id, req
 
 def apply_agent_copywriting_proposal(proposal_id, session_id, draft_index, payload, draft_kind="llm"):
     proposal = _agent_copywriting_get_proposal(proposal_id, session_id)
+    _agent_copywriting_assert_selection_current(proposal)
     if proposal.get("status") != "ready":
         raise ValueError("请先生成文案候选。")
     draft_kind = str(draft_kind or "llm").strip().lower()

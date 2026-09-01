@@ -128,14 +128,18 @@ def _llm_session_summary(previous, messages, session_id=""):
 
 
 def _agent_compaction_trigger(force, compactable_messages, context_tokens, input_budget):
+    if not compactable_messages:
+        return ""
     if force:
         return "manual"
-    if compactable_messages:
-        return "hot_window"
+    if context_tokens >= _CONTEXT_COMPACTION_TRIGGER_TOKENS:
+        return "token_budget"
+    if context_tokens > input_budget:
+        return "context_overflow"
     return ""
 
 
-def compact_agent_session(session_id, force=False, pending_message=""):
+def compact_agent_session(session_id, force=False, pending_message="", page_context=None):
     """压缩会话上下文，保留原始消息，仅更新可注入的摘要。"""
     session_id = str(session_id or "").strip()
     started_at = _time.time()
@@ -164,13 +168,19 @@ def compact_agent_session(session_id, force=False, pending_message=""):
                 for item in cursor.fetchall()
             ]
 
-        recent_turns = _agent_recent_turns(messages)
-        recent_message_ids = {int(item.get("id") or 0) for turn in recent_turns for item in turn["messages"]}
-        compactable_messages = [item for item in messages if int(item.get("id") or 0) not in recent_message_ids]
+        turns = _agent_turns(messages)
+        recent_turns = turns[-_CONTEXT_RECENT_TURNS:]
+        cold_turns = turns[:-_CONTEXT_RECENT_TURNS]
+        compactable_messages = [item for turn in cold_turns for item in turn["messages"]]
         compactable_chars = sum(len(str(item.get("content") or "")) for item in compactable_messages)
-        context_tokens = _CONTEXT_PROMPT_OVERHEAD_TOKENS + _estimate_agent_tokens(_agent_json_dumps(previous)) + sum(
-            _estimate_agent_tokens(item.get("content")) for item in messages
-        ) + _estimate_agent_tokens(pending_message)
+        full_model_memory = _agent_model_memory(previous, recent_turns, cold_turns)
+        before_tokens = _agent_prompt_token_estimate(pending_message, page_context, full_model_memory)
+        compact_model_memory = _agent_model_memory(previous, recent_turns, cold_turns, force_compact=True)
+        context_tokens = _agent_prompt_token_estimate(pending_message, page_context, compact_model_memory)
+        message_range = {
+            "start": int(compactable_messages[0].get("id") or 0) if compactable_messages else 0,
+            "end": int(compactable_messages[-1].get("id") or 0) if compactable_messages else 0,
+        }
         input_budget = _CONTEXT_INPUT_MAX_TOKENS
         trigger = _agent_compaction_trigger(force, compactable_messages, context_tokens, input_budget)
         should_compact = bool(compactable_messages) and bool(trigger)
@@ -182,18 +192,48 @@ def compact_agent_session(session_id, force=False, pending_message=""):
                 "summaryThroughId": snapshot_through_id,
             }
 
+        logger = globals().get("backend_logger") or _logging.getLogger("vidferry.backend")
         if callable(event_saver):
-            event_saver(session_id, "compaction_started", payload={"force": bool(force), "trigger": trigger})
+            event_saver(session_id, "compaction_started", payload={
+                "force": bool(force), "trigger": trigger, "beforeTokens": before_tokens,
+                "afterToolCompactionTokens": context_tokens, "compactableMessages": len(compactable_messages),
+                "messageRange": message_range, "fallback": False,
+            })
+        logger.info(
+            "agent context compaction started : session_id = %s | trigger = %s | before_tokens = %s | after_tool_compaction_tokens = %s | message_range_start = %s | message_range_end = %s | fallback = %s",
+            session_id, trigger, before_tokens, context_tokens, message_range["start"], message_range["end"], False,
+        )
 
-        summary = _llm_session_summary(previous, compactable_messages, session_id) or _summary_from_messages(previous, compactable_messages)
-        summary = _normalize_session_summary(summary)
-        summary["lastMessageId"] = max(int(item["id"] or 0) for item in compactable_messages)
-        summary["summaryVersion"] = int(previous.get("summaryVersion") or 0) + 1
-        summary["generatedAt"] = _agent_now_iso()
-        recent_tokens = _estimate_agent_tokens(_agent_json_dumps(_agent_model_recent_turns(recent_turns)))
-        recovery_budget = max(1, _CONTEXT_COMPACTION_RECOVERY_TOKENS - _CONTEXT_PROMPT_OVERHEAD_TOKENS)
-        summary = _shrink_summary_to_budget(summary, recent_tokens, recovery_budget)
-        summary_text = _agent_json_dumps(summary)
+        try:
+            llm_summary = _llm_session_summary(previous, compactable_messages, session_id)
+            fallback = not bool(llm_summary)
+            summary = llm_summary or _summary_from_messages(previous, compactable_messages)
+            summary = _normalize_session_summary(summary)
+            summary["lastMessageId"] = max(int(item["id"] or 0) for item in compactable_messages)
+            summary["summaryVersion"] = int(previous.get("summaryVersion") or 0) + 1
+            summary["generatedAt"] = _agent_now_iso()
+            recent_tokens = _estimate_agent_tokens(_agent_json_dumps(_agent_model_recent_turns(recent_turns)))
+            recovery_budget = max(1, _CONTEXT_COMPACTION_RECOVERY_TOKENS - _CONTEXT_PROMPT_OVERHEAD_TOKENS)
+            summary = _shrink_summary_to_budget(summary, recent_tokens, recovery_budget)
+            summary_text = _agent_json_dumps(summary)
+            after_tokens = _agent_prompt_token_estimate(
+                pending_message,
+                page_context,
+                _agent_model_memory(summary, recent_turns),
+            )
+        except Exception as exc:
+            if callable(event_saver):
+                event_saver(session_id, "compaction_failed", payload={
+                    "trigger": trigger, "beforeTokens": before_tokens,
+                    "afterToolCompactionTokens": context_tokens, "messageRange": message_range,
+                    "fallback": False, "durationMs": round((_time.time() - started_at) * 1000),
+                    "errorType": type(exc).__name__,
+                })
+            logger.exception(
+                "agent context compaction failed : session_id = %s | trigger = %s | before_tokens = %s | after_tool_compaction_tokens = %s | message_range_start = %s | message_range_end = %s | fallback = %s | error_type = %s",
+                session_id, trigger, before_tokens, context_tokens, message_range["start"], message_range["end"], False, type(exc).__name__,
+            )
+            raise
 
         with _db_connect(row_factory=True) as conn:
             cursor = conn.cursor()
@@ -217,6 +257,17 @@ def compact_agent_session(session_id, force=False, pending_message=""):
             )
             if cursor.rowcount != 1:
                 conn.rollback()
+                if callable(event_saver):
+                    event_saver(session_id, "compaction_failed", payload={
+                        "trigger": trigger, "beforeTokens": before_tokens,
+                        "afterToolCompactionTokens": context_tokens, "afterTokens": after_tokens,
+                        "messageRange": message_range, "fallback": fallback,
+                        "durationMs": round((_time.time() - started_at) * 1000), "errorType": "SummaryConflict",
+                    })
+                logger.warning(
+                    "agent context compaction failed : session_id = %s | trigger = %s | before_tokens = %s | after_tokens = %s | message_range_start = %s | message_range_end = %s | fallback = %s | error_type = %s",
+                    session_id, trigger, before_tokens, after_tokens, message_range["start"], message_range["end"], fallback, "SummaryConflict",
+                )
                 current = get_agent_session(session_id)
                 if not current:
                     return None
@@ -234,13 +285,23 @@ def compact_agent_session(session_id, force=False, pending_message=""):
             "messageCount": current_count,
             "summaryThroughId": summary["lastMessageId"],
             "trigger": trigger,
+            "beforeTokens": before_tokens,
+            "afterTokens": after_tokens,
+            "fallback": fallback,
         }
         try:
             run_id = save_agent_run(
                 "context_compaction",
                 session_id=session_id,
-                input_summary={"trigger": trigger, "compactableMessages": len(compactable_messages), "compactableChars": compactable_chars},
-                output={"summaryThroughId": summary["lastMessageId"], "messageCount": current_count},
+                input_summary={
+                    "trigger": trigger, "compactableMessages": len(compactable_messages),
+                    "compactableChars": compactable_chars, "beforeTokens": before_tokens,
+                    "afterToolCompactionTokens": context_tokens, "messageRange": message_range,
+                },
+                output={
+                    "summaryThroughId": summary["lastMessageId"], "messageCount": current_count,
+                    "afterTokens": after_tokens, "fallback": fallback,
+                },
                 model=globals().get("TEXT_LLM_MODEL", ""),
                 started_at=started_at,
             )
@@ -252,12 +313,19 @@ def compact_agent_session(session_id, force=False, pending_message=""):
         if callable(event_saver):
             event_saver(session_id, "compaction_completed", payload={
                 "summaryThroughId": summary["lastMessageId"], "trigger": trigger,
-                "summaryVersion": summary["summaryVersion"],
+                "summaryVersion": summary["summaryVersion"], "beforeTokens": before_tokens,
+                "afterToolCompactionTokens": context_tokens, "afterTokens": after_tokens,
+                "messageRange": message_range, "fallback": fallback,
+                "durationMs": round((_time.time() - started_at) * 1000),
             })
+        logger.info(
+            "agent context compaction completed : session_id = %s | trigger = %s | before_tokens = %s | after_tokens = %s | message_range_start = %s | message_range_end = %s | fallback = %s | duration_ms = %s",
+            session_id, trigger, before_tokens, after_tokens, message_range["start"], message_range["end"], fallback, round((_time.time() - started_at) * 1000),
+        )
         return result
 
 
-def _agent_recent_turns(messages):
+def _agent_turns(messages):
     turns = []
     current = None
     for message in messages:
@@ -265,15 +333,26 @@ def _agent_recent_turns(messages):
             current = {"turnId": message.get("id"), "messages": []}
             turns.append(current)
         current["messages"].append(message)
-    return turns[-_CONTEXT_RECENT_TURNS:]
+    return turns
+
+
+def _agent_recent_turns(messages):
+    return _agent_turns(messages)[-_CONTEXT_RECENT_TURNS:]
 
 
 def _agent_model_tool_result(item, force_compact=False):
     item = item if isinstance(item, dict) else {"result": item}
     if force_compact:
+        args_formatter = globals().get("_agent_tool_args_for_context")
+        args, args_metadata = (
+            args_formatter(item.get("args"), 512)
+            if callable(args_formatter)
+            else (item.get("args") if isinstance(item.get("args"), dict) else {}, {})
+        )
         visible = {
             "tool": str(item.get("tool") or ""),
-            "args": item.get("args") if isinstance(item.get("args"), dict) else {},
+            "args": args,
+            **args_metadata,
             "truncated": True,
             "result": {"summary": "工具结果已为上下文预算压缩，请使用明细工具继续查询。"},
         }
@@ -283,16 +362,6 @@ def _agent_model_tool_result(item, force_compact=False):
     formatter = globals().get("_agent_tool_context_item")
     if callable(formatter):
         visible, _, _ = formatter(item, _CONTEXT_TOOL_RESULT_MAX_CHARS)
-        original_args = item.get("args") if isinstance(item.get("args"), dict) else {}
-        if visible.get("args") != original_args or (not item.get("error") and "result" not in visible):
-            visible = {
-                "tool": str(item.get("tool") or ""),
-                "args": original_args,
-                "truncated": True,
-                "result": {"summary": "工具结果已截断，请使用明细工具继续查询。"},
-            }
-            if item.get("error"):
-                visible["error"] = _agent_text(item.get("error"), 500)
         return visible
     return {
         "tool": str(item.get("tool") or ""),
@@ -330,9 +399,10 @@ def _agent_model_recent_turns(turns, force_compact=False):
     ]
 
 
-def _agent_model_memory(summary, recent_turns, force_compact=False):
+def _agent_model_memory(summary, recent_turns, cold_turns=None, force_compact=False):
     return {
         "summary": summary if isinstance(summary, dict) else {},
+        "coldTurns": _agent_model_recent_turns(cold_turns, force_compact=force_compact),
         "recentTurns": _agent_model_recent_turns(recent_turns, force_compact=force_compact),
     }
 
@@ -368,7 +438,7 @@ def _agent_context_messages(session_id, summary_through_id):
 def prepare_agent_session_context(session_id, pending_message="", page_context=None):
     """返回注入模型的摘要和最近消息，必要时先触发压缩。"""
     session_id = str(session_id or "").strip()
-    compacted = compact_agent_session(session_id, pending_message=pending_message)
+    compacted = compact_agent_session(session_id, pending_message=pending_message, page_context=page_context)
     session = get_agent_session(session_id)
     if not session:
         input_budget = _CONTEXT_INPUT_MAX_TOKENS
@@ -386,9 +456,11 @@ def prepare_agent_session_context(session_id, pending_message="", page_context=N
         }
     summary_through_id = int(session.get("summaryThroughId") or 0)
     all_messages = _agent_context_messages(session_id, summary_through_id)
-    recent_turns = _agent_recent_turns(all_messages)
-    model_memory = _agent_model_memory(session.get("summary") or {}, recent_turns)
-    compact_model_memory = _agent_model_memory(session.get("summary") or {}, recent_turns, force_compact=True)
+    turns = _agent_turns(all_messages)
+    recent_turns = turns[-_CONTEXT_RECENT_TURNS:]
+    cold_turns = turns[:-_CONTEXT_RECENT_TURNS]
+    model_memory = _agent_model_memory(session.get("summary") or {}, recent_turns, cold_turns)
+    compact_model_memory = _agent_model_memory(session.get("summary") or {}, recent_turns, cold_turns, force_compact=True)
     recent_messages = [item for turn in model_memory["recentTurns"] for item in turn["messages"]]
     summary = session.get("summary") or {}
     input_budget = _CONTEXT_INPUT_MAX_TOKENS
@@ -421,16 +493,19 @@ def get_agent_session_context_stats(session, pending_message="", page_context=No
     session_id = str(session.get("id") or "")
     summary_through_id = int(session.get("summaryThroughId") or 0)
     all_messages = _agent_context_messages(session_id, summary_through_id)
-    recent_turns = _agent_recent_turns(all_messages)
-    model_memory = _agent_model_memory(summary, recent_turns)
+    turns = _agent_turns(all_messages)
+    recent_turns = turns[-_CONTEXT_RECENT_TURNS:]
+    cold_turns = turns[:-_CONTEXT_RECENT_TURNS]
+    model_memory = _agent_model_memory(summary, recent_turns, cold_turns)
+    compact_model_memory = _agent_model_memory(summary, recent_turns, cold_turns, force_compact=True)
     recent = [item for turn in model_memory["recentTurns"] for item in turn["messages"]]
     summary_tokens = _estimate_agent_tokens(_agent_json_dumps(summary))
     recent_tokens = _estimate_agent_tokens(_agent_json_dumps(model_memory["recentTurns"]))
     input_budget_tokens = _CONTEXT_INPUT_MAX_TOKENS
     estimated_input_tokens = _agent_prompt_token_estimate(pending_message, page_context, model_memory)
-    recent_message_ids = {int(item.get("id") or 0) for turn in recent_turns for item in turn["messages"]}
-    has_cold_messages = any(int(item.get("id") or 0) not in recent_message_ids for item in all_messages)
-    needs_compaction = has_cold_messages or estimated_input_tokens >= _CONTEXT_COMPACTION_TRIGGER_TOKENS
+    has_cold_messages = bool(cold_turns)
+    compacted_input_tokens = _agent_prompt_token_estimate(pending_message, page_context, compact_model_memory)
+    needs_compaction = bool(_agent_compaction_trigger(False, [item for turn in cold_turns for item in turn["messages"]], compacted_input_tokens, input_budget_tokens))
     latest = globals().get("get_latest_agent_session_compaction")
     last_compaction = latest(session_id) if callable(latest) and session_id else None
     latest_chat = globals().get("get_latest_agent_session_chat_usage")
@@ -448,6 +523,7 @@ def get_agent_session_context_stats(session, pending_message="", page_context=No
         "usagePercent": round(estimated_input_tokens * 100 / input_budget_tokens, 2),
         "summaryTokens": summary_tokens,
         "recentTokens": recent_tokens,
+        "coldTurnCount": len(cold_turns),
         "promptOverheadTokens": _CONTEXT_PROMPT_OVERHEAD_TOKENS,
         "recentMessageCount": len(recent),
         "recentTurnCount": _CONTEXT_RECENT_TURNS,
@@ -605,6 +681,19 @@ def finalize_agent_turn(
                     cursor, session_id, turn_id, sequence * 2, "tool_result",
                     tool_name=item.get("tool") or "", payload={
                         "result": item.get("result"), "error": item.get("error") or "",
+                    },
+                )
+            intent = (output or {}).get("intent") if isinstance(output, dict) else None
+            if isinstance(intent, dict):
+                _insert_agent_turn_event(
+                    cursor, session_id, turn_id, 9_000, "agent_intent_routed",
+                    payload={
+                        "version": intent.get("version"),
+                        "intent": intent.get("intent"),
+                        "specialist": intent.get("specialist"),
+                        "riskLevel": intent.get("riskLevel"),
+                        "targetObjectCount": len(intent.get("targetObjects") or []),
+                        "missingFieldCount": len(intent.get("missingFields") or []),
                     },
                 )
             _insert_agent_turn_event(

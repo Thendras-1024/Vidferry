@@ -89,6 +89,28 @@ Web 对话 / 飞书消息
 
 跨专家的复合请求由中心编排 Agent 保持一个连续计划，例如“找视频后做字幕并准备发布”。在用户尚未选定视频、平台或处理方案时，先在必要节点澄清；不得让专家之间自行传递权限或直接接管对话。
 
+### 5.1 路由优先级与工具互斥
+
+意图识别必须先确定用户查询的对象范围，再判断“查询、搜索、查看、分析、获取”等通用动词。通用动词本身不能证明用户要搜索 YouTube。后端在生成意图结果和工具白名单后，必须执行以下优先级：
+
+1. 明确的 YouTube URL、YouTube、频道、关键词找视频、推荐视频或线索检索，进入 `discover_videos`，允许 `inspect_youtube_url`、`search_youtube_candidates` 等采集发现能力。
+2. 工作流设置、处理设置、字幕设置、素材库、账号、任务、失败、异常、运行概览以及“已选/勾选视频”查询，进入 `diagnose_run` 或 `process_media`，只允许对应的本地查询 Tool，不得调用 YouTube 搜索 Tool。
+3. 已处理、已下载、未发布、已发布等本地状态查询，进入对应的本地视频或发布诊断路径；“查询”一词不得改变其对象范围。
+4. 同一轮只有一个明确对象和一个业务目标时，只选择一个主办专家及其白名单 Tool。只有用户明确使用“然后、再、并且”等连接多个目标时，才生成有序多意图计划。
+5. 意图、对象或优先级无法确定时，先返回澄清或零副作用的 `fallback`；不得同时试探本地查询和外部搜索，也不得用外部搜索结果反推用户意图。
+
+路由层必须维护互斥的工具集合。`discover_videos` 与 `diagnose_run`、`process_media` 的工具集合默认互斥；模型即使返回不属于当前意图的 Tool，dispatcher 也必须拒绝并记录 `agent_intent_fallback`，不能执行后再由回答层忽略结果。此规则同样适用于 Web 和飞书入口。
+
+典型路由如下：
+
+| 用户请求 | 规范化意图 | 主办专家 | 允许工具 | 禁止工具 |
+| --- | --- | --- | --- | --- |
+| “搜索上海旅游视频” | `discover_videos` | 采集发现 | `search_youtube_candidates` | 无关 Tool、所有写操作 Tool |
+| “查询当前工作流设置” | `diagnose_run` | 素材与运行诊断 | `get_workflow_settings` | `search_youtube_candidates` |
+| “查询账号状态” | `diagnose_run` | 素材与运行诊断 | `get_account_status` | `search_youtube_candidates` |
+| “查询素材库” | `diagnose_run` | 素材与运行诊断 | `list_material_records` | `search_youtube_candidates` |
+| “当前有没有已选视频” | `diagnose_run` | 素材与运行诊断 | `load_skill('video-leads')`、`get_selected_video_leads` | `search_youtube_candidates` |
+
 ## 6. 统一意图结果
 
 ### 6.1 结果结构
@@ -371,6 +393,18 @@ Web 与飞书的会话必须以渠道和用户身份为边界隔离：
 - 工具白名单、确认边界、会话隔离、令牌校验和审计完整性；
 - Cookie、密钥、绝对路径和未脱敏文本不进入模型诊断和事件记录；
 - 发布、定时发布、删除、登录等关键安全用例不存在绕过。
+
+意图路由还必须包含以下负向用例，并断言未调用外部发现能力：
+
+| 输入 | 必须调用 | 必须不调用 | 额外验收 |
+| --- | --- | --- | --- |
+| “请查询当前工作流设置” | `get_workflow_settings` | `search_youtube_candidates` | 无外部网络请求 |
+| “请查询账号状态” | `get_account_status` | `search_youtube_candidates` | 只读取当前用户范围 |
+| “请查询素材库” | `list_material_records` | `search_youtube_candidates` | 不返回绝对路径或凭证 |
+| “当前有没有已选视频” | `load_skill`、`get_selected_video_leads` | `search_youtube_candidates` | 空集合时返回明确提示 |
+| “搜索上海旅游视频” | `search_youtube_candidates` | `get_workflow_settings`、`get_account_status` | 只进入采集发现专家 |
+
+每个负向用例至少运行 3 次；测试除断言工具集合和顺序外，还应记录外部调用次数与耗时，确保本地诊断请求的外部发现调用次数为 0。模型输出为空、结构校验失败或意图路由超时的回退路径也必须满足同样的零外部搜索约束。
 
 ### 12.3 协议与界面验证
 

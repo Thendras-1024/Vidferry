@@ -37,10 +37,11 @@ def test_recent_turns_preserve_original_message_text():
     assert turns[-1]["messages"][-1]["content"] == "assistant"
 
 
-def test_compaction_moves_cold_turns_to_summary_before_prompting():
+def test_compaction_waits_for_budget_after_tool_result_compaction():
     backend = create_backend_module("test_agent_short_term_memory_trigger")
     cold_messages = [{"id": index, "role": "user", "content": "历史"} for index in range(1, 5)]
-    assert backend._agent_compaction_trigger(False, cold_messages, 1, 934_464) == "hot_window"
+    assert backend._agent_compaction_trigger(False, cold_messages, 1, 934_464) == ""
+    assert backend._agent_compaction_trigger(False, cold_messages, 850_000, 934_464) == "token_budget"
     assert backend._agent_compaction_trigger(True, cold_messages, 1, 1000) == "manual"
 
 
@@ -108,18 +109,58 @@ def test_model_memory_keeps_recent_turns_without_raw_context():
     assert tool_result["truncated"] is True
 
 
-def test_model_memory_keeps_large_tool_args_and_only_replaces_result():
+def test_model_memory_keeps_cold_turns_until_compaction_budget_is_reached():
+    backend = create_backend_module("test_agent_short_term_memory_cold_turns")
+    messages = [
+        {"id": 1, "role": "user", "content": "cold-user"},
+        {"id": 2, "role": "assistant", "content": "cold-assistant"},
+    ]
+    for turn in range(4):
+        messages.extend([
+            {"id": turn * 2 + 3, "role": "user", "content": f"recent-user-{turn}"},
+            {"id": turn * 2 + 4, "role": "assistant", "content": f"recent-assistant-{turn}"},
+        ])
+
+    turns = backend._agent_turns(messages)
+    memory = backend._agent_model_memory({}, turns[-4:], turns[:-4])
+
+    assert memory["coldTurns"][0]["messages"][0]["content"] == "cold-user"
+    assert len(memory["recentTurns"]) == 4
+
+
+def test_model_memory_compacts_large_tool_args_and_preserves_raw_record():
     backend = create_backend_module("test_agent_short_term_memory_large_args")
     args = {"ids": ["keep"] * 20_000}
+    item = {"tool": "lookup", "args": args, "result": "x" * 40_000}
     memory = backend._agent_model_memory({}, [{"messages": [{
         "role": "assistant",
         "content": "查询完成",
-        "context": {"toolResults": [{"tool": "lookup", "args": args, "result": "x" * 40_000}]},
+        "context": {"toolResults": [item]},
     }]}])
 
     tool_result = memory["recentTurns"][0]["messages"][0]["toolResults"][0]
-    assert tool_result["args"] == args
+    forced = backend._agent_model_tool_result(item, force_compact=True)
+    context = backend._agent_tool_context([item] * 10)
+
+    assert item["args"] == args
+    assert tool_result["argsTruncated"] is True
+    assert tool_result["truncated"] is True
+    assert tool_result["argsOriginalChars"] > tool_result["argsVisibleChars"]
+    assert tool_result["args"]["ids"]["count"] == 20_000
+    assert len(backend._agent_json_dumps(tool_result)) <= backend._CONTEXT_TOOL_RESULT_MAX_CHARS
+    assert len(backend._agent_json_dumps(forced)) <= backend._CONTEXT_TOOL_RESULT_MAX_CHARS
+    assert context["chars"] <= backend._CONTEXT_TOOL_TOTAL_MAX_CHARS
     assert tool_result["result"] != "x" * 40_000
+
+
+def test_model_memory_keeps_small_tool_args_visible():
+    backend = create_backend_module("test_agent_short_term_memory_small_args")
+    item = {"tool": "lookup", "args": {"id": "keep"}, "result": {"status": "ok"}}
+
+    tool_result = backend._agent_model_tool_result(item)
+
+    assert tool_result["args"] == {"id": "keep"}
+    assert "argsTruncated" not in tool_result
 
 
 def test_prompt_compacts_tool_results_before_rejecting_context():
@@ -180,3 +221,15 @@ def test_turn_event_audit_keeps_metadata_without_message_or_tool_body():
     assert tool_payload == {"argKeys": ["cookie", "videoId"]}
     assert "secret" not in str(user_payload)
     assert "secret" not in str(tool_payload)
+
+
+def test_compaction_audit_records_token_ranges_without_message_bodies():
+    source = Path("app/core/agent_memory_summaries.py").read_text(encoding="utf-8")
+
+    assert '"compaction_started"' in source
+    assert '"compaction_completed"' in source
+    assert '"compaction_failed"' in source
+    assert '"beforeTokens"' in source
+    assert '"afterTokens"' in source
+    assert '"messageRange"' in source
+    assert '"durationMs"' in source

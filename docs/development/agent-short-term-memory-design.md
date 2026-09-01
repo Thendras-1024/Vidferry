@@ -2,11 +2,11 @@
 
 ## 1. 目标
 
-Vidferry Agent 采用“热区原文、冷区摘要、工具结果独立预算、原始事件可回溯”的短期记忆模型：
+Vidferry Agent 采用“最近回合原文、有限冷区原文、冷区摘要、工具结果独立预算、原始消息可回溯”的短期记忆模型：
 
 - 最近 4 个对话回合（最多 8 条用户/助手消息）原样注入模型。
-- 更早历史在达到压缩阈值前以原文冷区注入；压缩后才以结构化摘要注入。
-- 工具结果在模型输入层按单项和总量分别裁剪，业务结果与审计事件仍保留完整值。
+- 更早历史在达到压缩阈值前以原文冷区注入；模型 surface 最多读取最新 2000 条未摘要消息，压缩后才以结构化摘要注入。
+- 工具结果与工具参数在模型输入层按单项和总量分别裁剪；完整结果和参数保留在消息、运行记录中，审计事件只保留元数据。
 - 原始会话和工具轨迹完整落盘；压缩只更新 `agent_sessions.summary` 及游标。
 
 ## 2. 当前实现差距
@@ -21,9 +21,10 @@ Vidferry Agent 采用“热区原文、冷区摘要、工具结果独立预算�
 
 ```json
 {
-  "summary": {"version": 1, "goal": "...", "constraints": [], "decisions": [], "pendingActions": [], "toolFacts": [], "summaryThroughId": 123},
+  "summary": {"summaryVersion": 1, "goal": "...", "constraints": [], "decisions": [], "pendingActions": [], "toolFacts": [], "lastMessageId": 123},
+  "coldTurns": [{"messages": [{"role": "user", "content": "..."}]}],
   "recentTurns": [{"turnId": 20, "messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]}],
-  "budget": {"estimatedInputTokens": 0, "maxInputTokens": 19000, "remainingTokens": 19000}
+  "budget": {"estimatedInputTokens": 0, "maxInputTokens": 934464, "remainingTokens": 934464}
 }
 ```
 
@@ -47,50 +48,57 @@ Vidferry Agent 采用“热区原文、冷区摘要、工具结果独立预算�
 - `AGENT_CONTEXT_TOOL_RESULT_MAX_CHARS=16000`
 - `AGENT_CONTEXT_TOOL_TOTAL_MAX_CHARS=64000`
 
-超过热区的原始消息在达到预算前作为未压缩冷区继续随上下文注入，不调用摘要模型。只有估算输入达到 850000 token 时，才将热区外的全部消息一次压缩为结构化摘要；第 5、7、8 回合本身不会触发压缩。手动压缩仍可立即执行。摘要仅在超过 650000 token 恢复上限时收缩；热区原文不因长度被截断。压缩事件写入 `agent_turn_events` 并关联 `agent_runs`。
+超过热区的原始消息在达到预算前作为未压缩冷区继续随上下文注入，不调用摘要模型；该模型 surface 最多包含最新 2000 条未摘要消息。压缩扫描每批最多读取 2000 条未摘要消息；估算输入达到 850000 token、超过输入预算或手动触发时，才将扫描批次中热区外消息压缩为结构化摘要。摘要仅在超过 650000 token 恢复上限时收缩；热区原文不因长度被截断。压缩事件写入 `agent_turn_events` 并关联 `agent_runs`。
 
 ## 6. 工具结果隔离
 
-每条工具结果最多 4000 字符，本轮工具结果总计最多 12000 字符。裁剪视图保留工具名、参数、错误、ID、状态、数量和列表头尾，并附带 `truncated`、`originalChars`、`visibleChars`。完整结果仍进入运行记录和 `agent_turn_events`，需要详情时重新调用分页/明细工具。
+每条工具结果最多 16000 字符，本轮工具结果总计最多 64000 字符。裁剪视图保留工具名、短参数、错误、ID、状态、数量和列表头尾；大型参数以键名、短标量、数组数量和少量首尾样本表示，并附带 `argsTruncated`、`argsOriginalChars`、`argsVisibleChars`。完整结果和参数仍进入消息、运行记录，需要详情时重新调用分页/明细工具。
 
 ## 7. 原始事件落盘
 
-新增 PostgreSQL 表 `agent_turn_events`，保存 `user_message`、`assistant_message`、`tool_call`、`tool_result`、`compaction_started` 和 `compaction_completed`。原有 `agent_messages` 继续服务可见聊天历史；新表用于审计和回放。
+新增 PostgreSQL 表 `agent_turn_events`，保存 `user_message`、`assistant_message`、`tool_call`、`tool_result`、`compaction_started`、`compaction_completed` 和 `compaction_failed` 的可检索元数据，不保存消息、工具参数或工具结果正文。原有 `agent_messages` 继续服务可见聊天历史；`agent_runs` 保留运行输出；新表用于审计关联和回放定位。
 
 `agent_sessions` 增加 `summary_version`、`summary_updated_at`、`context_policy_version` 和 `last_compaction_run_id`。旧会话没有事件记录时仍从 `agent_messages` 恢复，不要求迁移业务视频或任务数据。
 
-## 8. 三者对比范围与资料版本
+## 8. 四者对比范围与资料版本
 
-本节比较三个对象：
+本节比较四个对象：
 
 1. Vidferry 当前短期记忆模块：本文件第 1-7 节，以及 `app/core/agent_memory_*.py`、`agent_turn_events` 设计。
 2. OpenAI Codex harness 的公开记忆流水线：仓库 `codex-rs/memories`，不是 Codex 模型本身的隐藏上下文协议。
 3. DeepSeek Harness 的公开会话记忆相关子系统：`session`、`session-query`、`session-projection`、`compaction` 和 `storage`。截至资料版本，DeepSeek Harness 没有把“跨会话用户事实库”作为内置核心模块，而是提供可组合的会话日志、压缩、检索和存储能力。
+4. Claude Code 的当前公开产品行为、`2.1.251` 编译产物 prompt，以及 2026-03-31 source map 暴露后恢复的历史源码。三类证据分别用于确认当前行为、prompt contract 和内部状态机，不能互相冒充同一版本源码。
 
-资料核对日期：2026-08-23。为避免跟随 `main` 漂移，源码链接固定到以下提交：
+资料核对日期：2026-08-29。为避免跟随 `main` 漂移，源码和 prompt 链接固定到以下提交：
 
 - [OpenAI Codex `c9b19deb`](https://github.com/openai/codex/tree/c9b19deb09c1841ce7acc33ddb96276030936a29)
 - [DeepSeek Harness `b150a551`](https://github.com/deepseek-ai/deepseek-harness/tree/b150a551b8d465e31e418e1b2eaf5e79bbb7d28e)
 - [DeepSeek Harness 官方设计页](https://deepseek.com/harness/en/)
+- [Claude Code 官方 memory 文档](https://code.claude.com/docs/en/memory)
+- [Claude Code source map 恢复源码 `6aa7e7f8`](https://github.com/alex000kim/claude-code/tree/6aa7e7f8789014d42247a0545ab4e9d4e531b0f2)
+- [Claude Code `2.1.251` prompt 提取 `39058654`](https://github.com/Piebald-AI/claude-code-system-prompts/tree/39058654d70f5241d3e49c338f2e3047414a4831)
+
+Claude Code 的完整研究分别见 [Claude Code 记忆模块设计详解](claude-code-memory-design.md) 和 [Claude Code Agent Prompt 结构与记忆 Prompt 索引](claude-code-agent-prompts.md)。
 
 ## 9. 一句话结论
 
 | 对象 | 主要解决的问题 | 记忆的事实来源 | 模型每轮看到的内容 | 典型生命周期 |
 |---|---|---|---|---|
-| Vidferry | 单个 Agent 会话不丢任务进度，并控制上下文成本 | PostgreSQL 消息、工具结果和 turn event | 结构化摘要 + 最近 4 个回合 + 预算化工具结果 | 请求前加载，超预算时压缩，原文始终可回放 |
+| Vidferry | 单个 Agent 会话不丢任务进度，并控制上下文成本 | PostgreSQL 消息、工具结果和 turn event | 结构化摘要 + 最多 2000 条冷区消息 + 最近 4 个回合 + 预算化工具视图 | 请求前加载，超预算时压缩，原始消息与运行输出可回放 |
 | Codex harness | 把多个已结束 rollout 提炼成可跨会话复用的用户/项目工作记忆 | state DB 中的 rollout 与阶段产物 | `memory_summary.md` 常驻，`MEMORY.md` 和详情按需读取 | 启动后台异步抽取，随后串行全局合并 |
 | DeepSeek Harness | 让会话可持久化、可查询、可压缩、可恢复和可替换 | append-only `SessionEvent` 日志 | 当前 surface；被压缩或替换内容留在日志中 | 每个事件追加，projection 派生，compaction 以事件记录替换 |
+| Claude Code | 同时维持人工规范、跨会话经验和超长当前会话 | `CLAUDE.md`、auto memory、session notes、transcript | 人工规则 + 有界 `MEMORY.md` 索引 + 最多 5 个相关主题 + compact summary / tail | 主 agent 直接保存或每轮抽取，Dream 周期合并；窗口受压时先清工具结果再压缩 |
 
-最重要的边界是：Vidferry 和 DeepSeek 的核心更接近“会话工作记忆/上下文管理”，Codex 的公开实现更接近“跨会话长期记忆生产流水线”。三者不是同一种 memory store，不能直接按字段一一搬运。
+最重要的边界是：Vidferry 和 DeepSeek 的核心更接近“会话工作记忆/上下文管理”，Codex 的公开实现更接近“跨会话长期记忆生产流水线”，Claude Code 则把人工指令、长期记忆、召回、当前会话笔记和 compaction 组合成多层系统。四者不是同一种 memory store，不能直接按字段一一搬运。
 
 ## 10. 设计拆解
 
 ### 10.1 Vidferry 当前方案
 
-- **上下文投影**：模型输入由 `summary`、最近 4 个 `recentTurns` 和预算信息组成；摘要、历史消息和工具结果都按不可信数据处理。
-- **压缩策略**：默认先保留最近 4 个回合；达到模型窗口阈值后，热区外历史一次性生成结构化摘要，并通过 `summary_through_id` 做 CAS 更新。
-- **工具结果治理**：单项和总量分别限长，只裁剪 prompt 视图；完整工具结果、业务结果和审计事件仍落盘。
-- **事实来源与回放**：`agent_messages` 服务可见聊天，`agent_turn_events` 保存用户消息、助手消息、工具调用、工具结果及压缩生命周期；压缩不删除原始消息。
+- **上下文投影**：模型输入由 `summary`、最多 2000 条未摘要冷区消息、最近 4 个 `recentTurns` 和预算信息组成；摘要、历史消息和工具结果都按不可信数据处理。
+- **压缩策略**：默认先保留最近 4 个回合；压缩扫描每批最多 2000 条未摘要消息，达到 token 阈值、输入溢出或手动触发时，通过 `summary_through_id` 做 CAS 更新。
+- **工具结果治理**：工具结果和参数按单项、总量分别限长，只裁剪 prompt 视图；完整工具结果和参数保留在消息、业务结果和运行记录中。
+- **事实来源与回放**：`agent_messages` 服务可见聊天和完整工具上下文，`agent_turn_events` 保存不含正文的用户消息、助手消息、工具调用、工具结果及压缩生命周期元数据；压缩不删除原始消息。
 - **优势**：与现有 PostgreSQL、任务工作流和 Agent API 紧密结合，边界清晰，适合“当前任务继续做下去”。
 - **缺口**：尚未形成独立的跨会话记忆生产管线；摘要是 session 级投影，不具备 Codex 那样的用户偏好/项目经验分层和使用反馈闭环；也没有 DeepSeek 那样的 current surface / shadowed event 查询模型。
 
@@ -163,19 +171,52 @@ DeepSeek Harness 的总原则是“Everything is a plugin”，sessions、storag
 - DeepSeek Harness 当前公开的核心是会话基础设施，不是自动提炼用户偏好的长期记忆产品；长期记忆应作为独立插件或上层能力评估。
 - 其 compaction 设计复杂度较高，包含 surface replacement、事件引用、投影缓存和 crash recovery；Vidferry 应按实际回放/并发需求逐步引入，不应一次性复制全部 API。
 
+### 10.4 Claude Code 的多层记忆系统
+
+Claude Code 的价值不在于某个单独的 `MEMORY.md`，而在于明确划分五种生命周期：人工维护的 `CLAUDE.md` / rules、模型维护的 auto memory、查询时主题召回、当前 session notes / compaction，以及后台 Dream consolidation。
+
+**指令与经验分离**
+
+- `CLAUDE.md` 保存项目命令、代码规范和工作约束，由人维护；它以 user context 注入，不和模型自动学习的事实混写。
+- Auto memory 默认按 Git 仓库规范根目录确定 scope，同一仓库的 worktree 共享目录；入口 `MEMORY.md` 只加载前 200 行或 25 KB，详细内容拆成主题文件按需读取。
+- 当前 prompt 将记忆分为 `user`、`feedback`、`project` 和 `reference`，并要求正文解释 `Why` 与 `How to apply`。可从代码、Git 或外部事实源实时获得的信息不应固化成长期记忆。
+
+**双写入链路和异步合并**
+
+- 主 agent 可在用户明确纠正、要求记住或给出耐久规则时同轮直接写入；历史源码还显示每轮结束可启动受限 fork agent，从成功水位线之后的增量上下文抽取候选。
+- 抽取器使用成功后推进的 cursor、单进程互斥和 trailing-run coalescing；如果主 agent 本轮已经写过 memory，则跳过重复后台抽取。
+- Dream 以 session 数量或时间阈值触发，用 PID + mtime 锁串行执行 Orient、Gather、Consolidate、Prune；失败不应破坏已有记忆。
+
+**有界召回和陈旧校验**
+
+- 常驻上下文只放短索引；selector 读取文件 header，按当前 query 最多选择 5 个主题文件，并抑制本轮已经展示的内容。
+- 主题文件带类型、描述、更新时间等元数据；旧记忆被使用前应核对当前代码、配置或用户意图。记忆是历史线索，不是当前事实或操作授权。
+
+**两级上下文回收**
+
+- 在生成整段 compact summary 前，先通过 cache editing / microcompact 清理旧工具结果，并至少保留最近一个结果，降低摘要失真和缓存抖动。
+- 更高压力下才生成 full、recent 或 partial summary；历史实现可先更新固定结构的 session memory，再用它作为 compact seed，并保留最近对话 tail、tool call/result 配对以及 thinking 边界。
+- 压缩后重新装载根级规则、路径相关规则、plan、skill 和异步 agent 状态，避免安全约束和工作状态只存在于被压缩历史里。
+
+**对 Vidferry 的启发和边界**
+
+- 直接借鉴“小索引 + 有界 selector + 主题详情”、同轮直接写入与后台抽取去重、成功游标、Dream 锁、stale verification 和 tool-result-first 回收。
+- Vidferry 应继续以 PostgreSQL 为运行期事实源，把 Markdown 目录模型改成表、投影和受治理的检索视图；不要建立第二套权威事实库。
+- 恢复源码约对应 `2.1.88` 附近的历史实现，当前 prompt 来自 `2.1.251` 编译产物。feature flag、connected store、team memory 或 prompt 中出现的模型名称都不能被当作默认启用能力。
+
 ## 11. 能力矩阵
 
-| 能力 | Vidferry 当前 | Codex harness | DeepSeek Harness | 对 Vidferry 的判断 |
-|---|---|---|---|---|
-| 最近上下文保留 | 最近 4 回合原文 | 不是其主要目标 | current surface | 保留当前实现 |
-| 预算驱动压缩 | 有模型窗口、恢复阈值和工具预算 | 记忆写入为后台有界任务 | `pressure` / `context-overflow` compaction | 借鉴 DSH 的触发事件和失败可见性 |
-| 原文可回放 | 完整消息与工具事件落 PostgreSQL | rollout 与阶段产物保留 | append-only event log，shadowed 仍可查 | 保持；补充 surface 分类 |
-| 跨会话长期记忆 | 目前以 session/DB 为主 | 两阶段抽取与全局合并 | 核心未内置，依赖插件组合 | 新增独立长期记忆 pipeline |
-| 记忆读取 | 一次注入结构化 snapshot | summary -> handbook -> detail 按需展开 | current surface + query/FTS | 长期记忆采用渐进披露，短期继续结构化注入 |
-| 工具结果处理 | prompt 视图裁剪，原文保留 | 记忆抽取前过滤 rollout 内容 | 独立 tool-result pruning，保留引用 | 引入可回放剪枝元数据 |
-| 并发与一致性 | summary CAS；事件追加 | DB lease + Phase 2 全局锁 + watermark | session lock + seq + projection watermark | 统一补齐 lease/锁/水位线观测 |
-| 存储后端 | PostgreSQL 运行期事实源 | state DB + 文件 Git baseline | JSONL / SQLite，可替换 seam | 不新增第二事实源；可增加投影缓存 |
-| 安全 | 摘要提示词禁止凭证和路径；不可信上下文 | 生成记忆 secret redaction；本地无网 consolidation | 可追踪、可审计；插件边界需单独授权 | 增加来源、脱敏、审批和注入审计 |
+| 能力 | Vidferry 当前 | Codex harness | DeepSeek Harness | Claude Code | 对 Vidferry 的判断 |
+|---|---|---|---|---|---|
+| 最近上下文保留 | 最近 4 回合原文 | 不是其主要目标 | current surface | compact summary + retained tail | 保留当前热区；增加可解释的 tail 选择 |
+| 预算驱动压缩 | 有模型窗口、恢复阈值和工具预算 | 记忆写入为后台有界任务 | `pressure` / `context-overflow` compaction | 先 microcompact 工具结果，再生成 summary | 借鉴分级回收、触发事件和失败可见性 |
+| 原文可回放 | 完整消息与工具事件落 PostgreSQL | rollout 与阶段产物保留 | append-only event log，shadowed 仍可查 | transcript 保留，summary 只是 prompt 投影 | 保持；补充 surface 分类和来源引用 |
+| 跨会话长期记忆 | 目前以 session/DB 为主 | 两阶段抽取与全局合并 | 核心未内置，依赖插件组合 | `CLAUDE.md` + auto memory + Dream | 新增独立且分类型的长期记忆 pipeline |
+| 记忆读取 | 一次注入结构化 snapshot | summary -> handbook -> detail 按需展开 | current surface + query/FTS | 有界索引 + 最多 5 个主题文件 | 长期记忆采用渐进披露和 selector，短期继续结构化注入 |
+| 工具结果处理 | prompt 视图裁剪，原文保留 | 记忆抽取前过滤 rollout 内容 | 独立 tool-result pruning，保留引用 | cache editing / microcompact 优先清旧结果 | 引入分级、可回放的剪枝元数据 |
+| 并发与一致性 | summary CAS；事件追加 | DB lease + Phase 2 全局锁 + watermark | session lock + seq + projection watermark | 成功 cursor + coalesce + Dream lock + store `if_version` | 统一补齐 lease、锁、CAS 和水位线观测 |
+| 存储后端 | PostgreSQL 运行期事实源 | state DB + 文件 Git baseline | JSONL / SQLite，可替换 seam | 本地 Markdown + transcript；connected store 为条件能力 | 不新增第二事实源；可增加索引和投影缓存 |
+| 安全 | 摘要提示词禁止凭证和路径；不可信上下文 | 生成记忆 secret redaction；本地无网 consolidation | 可追踪、可审计；插件边界需单独授权 | 路径校验、受限工具、secret 拒绝、stale verification | 增加来源、脱敏、scope、版本冲突和注入审计 |
 
 ## 12. 建议的 Vidferry 目标架构
 
@@ -213,9 +254,11 @@ DeepSeek Harness 的总原则是“Everything is a plugin”，sessions、storag
 ### P1：单独建设跨会话长期记忆
 
 - 输入：已完成且脱敏的 agent run / rollout；不直接把每轮未完成对话写成长期事实。
-- 阶段一：按 run 抽取 `rawMemory`、`runSummary`、来源和置信度，使用租约和重试退避。
-- 阶段二：按作用域（用户、项目、工作流）串行合并为索引摘要、主题详情和可选 procedure；保留来源 run ID、更新时间、使用次数和冲突状态。
-- 读取：每轮只注入小型索引；命中主题后再按需取详情。长期记忆必须标注为不可信数据，不能直接授予工具执行权限。
+- 类型：至少区分 `user`、`feedback`、`project` 和 `reference`；session 工作状态继续使用独立 schema，不能混入 durable memory。
+- 阶段一：按 run 抽取 `rawMemory`、`runSummary`、来源和置信度，使用租约、成功后推进的游标和重试退避；主链路已经保存的候选不重复抽取。
+- 阶段二：按作用域（用户、项目、工作流）串行合并为索引摘要、主题详情和可选 procedure；保留来源 run ID、更新时间、使用次数、冲突状态以及核验时间。
+- 读取：每轮只注入小型索引；selector 有固定结果上限，命中主题后再按需取详情，并抑制本轮已展示内容。陈旧记忆必须先对照 PostgreSQL、代码或用户当前意图核验。
+- 治理：长期记忆必须标注为不可信数据，不能直接授予工具执行权限；secret filter、scope authorization、schema validation 和 CAS 在代码层执行，不能只依赖 prompt。
 - 存储：沿用 PostgreSQL，必要时以文件导出/版本控制作为审计副本，不建立第二个运行期权威库。
 
 ### P2：抽象窄 seam，不引入完整插件内核
@@ -228,16 +271,17 @@ SessionSurface.fold / replace / classify
 CompactionPolicy.should_compact / select_range / summarize
 MemoryExtractor.extract_run
 MemoryConsolidator.consolidate
-MemoryRetriever.search_index / read_detail
+MemoryRetriever.select_index / read_detail / mark_used
 ```
 
-这些接口足以吸收 Codex 的流水线思想和 DeepSeek 的事件/投影思想，同时保留 Vidferry 现有 Flask、PostgreSQL 和 Agent 编排边界。
+这些接口足以吸收 Codex 的流水线思想、DeepSeek 的事件/投影思想和 Claude Code 的分层召回/合并思想，同时保留 Vidferry 现有 Flask、PostgreSQL 和 Agent 编排边界。
 
 ## 13. 不建议当前阶段做的事
 
 - 不把 `agent_sessions.summary` 扩展成用户级永久记忆；两者的保留周期、权限和冲突处理不同。
 - 不直接引入向量数据库或外部 memory SaaS；当前问题首先是事件事实源、surface 投影、预算和治理，不是语义检索规模。
 - 不复制 DeepSeek Harness 的全部 Cordis 插件生命周期；先用 Python 模块级窄接口验证替换需求。
+- 不逐字复制 Claude Code prompt、feature flag 或 Markdown 目录；先固定 Vidferry 自己的 schema、权限和评估集，再吸收其 prompt contract。
 - 不把模型生成的摘要视为事实或指令；所有摘要、工具结果和检索结果都要保留来源、置信度和不可信标记。
 - 不用压缩后的摘要替换原始事件；压缩只能改变模型可见 surface。
 
@@ -248,5 +292,10 @@ MemoryRetriever.search_index / read_detail
 - 单项与总工具输入预算均不超限。
 - 摘要失败时本地摘要可用。
 - 并发压缩不会覆盖新摘要。
+- 长期记忆抽取失败不会推进成功游标；重试不重复写入主链路已保存内容。
+- 召回结果不超过配置上限，本轮已经展示的主题不重复注入。
+- 陈旧 project/reference memory 在影响行为前会核对当前 PostgreSQL、代码或用户输入。
+- consolidation 并发只能有一个提交者，no-op 不改版本，失败不破坏原有记忆。
+- 压缩后重新注入安全约束、当前计划和未完成工作，tool call/result 配对保持完整。
 - `sessionContext` 返回摘要版本、回合数、压缩触发原因和工具裁剪标志。
 - 现有 Agent 评估集继续通过，并增加长上下文、大工具结果和跨压缩回合用例。

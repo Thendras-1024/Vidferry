@@ -60,6 +60,10 @@ export const agentApi = {
     return request.post(`/agents/import-proposals/${encodeURIComponent(proposalId)}/confirm`, data)
   },
 
+  resolveApproval(requestId, data) {
+    return request.post(`/agents/approvals/${encodeURIComponent(requestId)}/resolve`, data)
+  },
+
   confirmExecutionProposal(proposalId, data) {
     return request.post(`/agents/execution-proposals/${encodeURIComponent(proposalId)}/confirm`, data)
   },
@@ -115,6 +119,22 @@ export const agentApi = {
     return request.get(`/agents/sessions/${encodeURIComponent(sessionId)}/context`)
   },
 
+  listMemories() {
+    return request.get('/agents/memories')
+  },
+
+  createMemory(data) {
+    return request.post('/agents/memories', data)
+  },
+
+  updateMemory(memoryId, data) {
+    return request.put(`/agents/memories/${encodeURIComponent(memoryId)}`, data)
+  },
+
+  deleteMemory(memoryId, version) {
+    return request.delete(`/agents/memories/${encodeURIComponent(memoryId)}`, { data: { version } })
+  },
+
   async compactSessionStream(sessionId, onEvent) {
     const response = await fetch(`${apiBaseUrl}/agents/sessions/${encodeURIComponent(sessionId)}/compact/stream`, {
       method: 'POST',
@@ -144,8 +164,12 @@ export const agentApi = {
     return request.post(`/agents/video-status-cards/${encodeURIComponent(cardId)}/page`, data)
   },
 
-  updateVideoSelection(sessionId, videoIds, cardId) {
-    return request.put(`/agents/sessions/${encodeURIComponent(sessionId)}/video-selection`, { videoIds, cardId })
+  updateVideoSelection(videoIds) {
+    return request.put('/agents/video-selection', { videoIds })
+  },
+
+  getVideoSelection() {
+    return request.get('/agents/video-selection')
   },
 
   getRun(runId) {

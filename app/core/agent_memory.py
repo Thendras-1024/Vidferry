@@ -11,6 +11,7 @@ for _module_name in (
     "agent_memory_sessions.py",
     "agent_memory_summaries.py",
     "agent_memory_runs.py",
+    "agent_memory_durable.py",
 ):
     _module_path = _Path(__file__).with_name(_module_name)
     exec(compile(_module_path.read_text(encoding="utf-8"), str(_module_path), "exec"), globals())

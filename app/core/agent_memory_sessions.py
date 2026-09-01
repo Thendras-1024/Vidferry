@@ -118,6 +118,15 @@ def _agent_turn_event_metadata(event_type, payload):
             "resultCount": len(result) if isinstance(result, (dict, list, tuple, set, str)) else 0,
             "errorType": type(error).__name__ if error else "",
         }
+    if event_type == "agent_intent_routed":
+        return {
+            "version": str(payload.get("version") or ""),
+            "intent": str(payload.get("intent") or ""),
+            "specialist": str(payload.get("specialist") or ""),
+            "riskLevel": str(payload.get("riskLevel") or ""),
+            "targetObjectCount": int(payload.get("targetObjectCount") or 0),
+            "missingFieldCount": int(payload.get("missingFieldCount") or 0),
+        }
     return {
         "keys": sorted(str(key) for key in payload)[:40],
     }

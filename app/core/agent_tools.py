@@ -78,6 +78,16 @@ AGENT_TOOL_SPECS = [
         "readOnly": True,
     },
     {
+        "name": "get_selected_video_leads",
+        "description": "查询当前用户已选视频的状态、最近任务、素材、待发布稿和成功发布记录。",
+        "parameters": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}},
+            "additionalProperties": False,
+        },
+        "readOnly": True,
+    },
+    {
         "name": "get_publish_platforms",
         "description": "按内部视频 ID 查询已成功发布的平台记录。",
         "parameters": {

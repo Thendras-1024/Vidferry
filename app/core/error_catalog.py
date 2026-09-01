@@ -8,6 +8,7 @@ from app.core.errors import LLM_CATEGORY_ERROR_INFO, WorkflowContextError
 _WORKFLOW_ERROR_CONFIG = (
     (lambda exc, _text: exc.__class__.__name__ == "LLMContractError", "VF-LLM-CONTRACT-INVALID", "LLM_CONTRACT_ERROR", "模型输出未满足中文与结构化约束，系统已尝试修正但仍未通过。"),
     (lambda exc, _text: isinstance(exc, WorkflowContextError), "VF-WORKFLOW-CONTEXT-FAILED", "WORKFLOW_CONTEXT_FAILED", "任务上下文加载失败，请重新发起处理；如持续发生，请查看后端日志。"),
+    (lambda exc, _text: isinstance(exc, UnboundLocalError), "VF-WORKFLOW-INTERNAL-STATE", "WORKFLOW_INTERNAL_STATE_ERROR", "工作流内部状态错误（UnboundLocalError），无法继续执行。请重试；如持续发生，请提供任务编号给维护人员。"),
     (lambda _exc, text: "AUDIO_EXTRACTION_FAILED:" in text, "VF-AUDIO-EXTRACTION-FAILED", "AUDIO_EXTRACTION_FAILED", "音频提取失败；请检查源视频音轨和 FFmpeg 配置。"),
     (lambda _exc, text: "RUNTIME_CONFIG_FAILED:WHISPER:" in text, "VF-ASR-RUNTIME-CONFIG", "ASR_RUNTIME_CONFIG", "Whisper 运行环境不可用；请按右上角消息中的配置指引修复后重试。"),
     (lambda _exc, text: "RUNTIME_CONFIG_FAILED:VIDEO_ENCODER:" in text, "VF-VIDEO-ENCODER-CONFIG", "VIDEO_ENCODER_CONFIG", "视频编码器不可用；请更新 NVIDIA 驱动以启用 NVENC，或将 VIDEO_ENCODER 改为 libx264 后重试。"),

@@ -1,4 +1,4 @@
-"""Agent 视频状态卡：稳定分页、会话选择和受控缩略图定位。"""
+"""Agent 视频状态卡：稳定分页、会话快照和受控缩略图定位。"""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def _agent_video_card_status_items(status):
     status = str(status or "initial").strip()
     if status == "pending":
         status = "initial"
-    clause, values = _youtube_video_status_clause(status)
+    clause, values = _youtube_video_status_clause(status, "videos")
     init_youtube_video_table()
     owner_user_id = _agent_current_user_id()
     if owner_user_id is None:
@@ -78,9 +78,17 @@ def _agent_video_card_status_items(status):
         cursor = conn.cursor()
         _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id)
         conn.commit()
-        where_sql = f"WHERE owner_user_id = %s AND {clause}" if clause else "WHERE owner_user_id = %s"
+        where_sql = f"WHERE videos.owner_user_id = %s AND {clause}" if clause else "WHERE videos.owner_user_id = %s"
         cursor.execute(
-            f"SELECT * FROM youtube_videos {where_sql} ORDER BY updated_at DESC, video_id DESC",
+            f"""
+            SELECT videos.*, groups.name AS group_name, groups.is_default AS group_is_default
+            FROM youtube_videos videos
+            LEFT JOIN youtube_video_groups groups
+              ON groups.id = videos.group_id
+             AND groups.owner_user_id = videos.owner_user_id
+            {where_sql}
+            ORDER BY videos.updated_at DESC, videos.video_id DESC
+            """,
             [owner_user_id, *values],
         )
         return [_row_to_youtube_video(row) for row in cursor.fetchall()]
@@ -170,13 +178,13 @@ def _agent_video_status_card_item(video, label="", session_id=""):
     )
     return {
         "id": str(video.get("id") or ""),
-        "shortCode": f"#{str(video.get('id') or '')}",
         "title": display_title,
         "originalTitle": original_title,
         "channel": video.get("channel") or "",
         "duration": video.get("duration") or "",
         "status": state,
-        "updatedAt": video.get("updatedAt") or "",
+        "publishedAt": video.get("publishedAt") or "",
+        "groupName": video.get("groupName") or "",
         "processVersion": video.get("processVersion") or "",
         "latestJob": video.get("latestJob") or {},
         "publishedPlatforms": video.get("publishedPlatforms") or [],
@@ -193,6 +201,18 @@ def _agent_video_status_card_item(video, label="", session_id=""):
             "duration": video.get("duration") or "",
         },
         **_agent_video_card_thumbnail(video, session_id),
+    }
+
+
+def _agent_video_selection_item(item):
+    item = item if isinstance(item, dict) else {}
+    return {
+        "id": str(item.get("id") or ""),
+        "title": item.get("title") or item.get("originalTitle") or "未命名视频",
+        "channel": item.get("channel") or "",
+        "duration": item.get("duration") or "",
+        "groupName": item.get("groupName") or "",
+        "thumbnail": item.get("thumbnail") or "",
     }
 
 
@@ -240,7 +260,6 @@ def create_agent_video_status_card(session_id, status, label=""):
         _agent_video_card_cleanup(now)
         _AGENT_VIDEO_CARD_SNAPSHOTS[snapshot["cardId"]] = snapshot
     _agent_video_card_store_snapshot(snapshot)
-    update_agent_video_selection(session_id, [], snapshot["cardId"])
     return _agent_video_card_page(snapshot, 1)
 
 
@@ -275,54 +294,6 @@ def get_agent_video_status_card_page(card_id, session_id, page):
         if not snapshot:
             raise ValueError("视频状态卡已失效，请重新查询。")
         return _agent_video_card_page(snapshot, page)
-
-
-def update_agent_video_selection(session_id, video_ids, card_id):
-    session_id = str(session_id or "").strip()
-    card_id = str(card_id or "").strip()
-    if not isinstance(video_ids, list):
-        raise ValueError("视频选择格式不正确。")
-    selected = []
-    for video_id in video_ids:
-        normalized = str(video_id or "").strip()
-        if normalized and normalized not in selected:
-            selected.append(normalized)
-    if len(selected) > 100:
-        raise ValueError("一次最多选择 100 个视频。")
-    if selected:
-        if not card_id:
-            raise ValueError("请在视频卡片中选择视频。")
-        with _AGENT_VIDEO_CARD_SNAPSHOTS_LOCK:
-            snapshot = _agent_video_card_snapshot(card_id, session_id)
-            if not snapshot:
-                raise ValueError("视频选择卡已失效，请重新查询后选择。")
-            allowed = {str(item.get("id") or "") for item in snapshot.get("items") or []}
-        if any(video_id not in allowed for video_id in selected):
-            raise ValueError("所选视频不在当前视频卡片中。")
-    context = update_agent_session_context(session_id, {
-        "agentVideoSelection": selected,
-        "agentVideoSelectionCardId": card_id if selected else "",
-    })
-    if context is None:
-        raise ValueError("Agent 会话不存在或已失效。")
-    invalidate = globals().get("invalidate_agent_copywriting_selection")
-    if callable(invalidate):
-        invalidate(session_id)
-    proposals = globals().get("_AGENT_EXECUTION_PROPOSALS")
-    proposal_lock = globals().get("_AGENT_EXECUTION_PROPOSALS_LOCK")
-    if isinstance(proposals, dict) and proposal_lock is not None:
-        with proposal_lock:
-            expired = [proposal_id for proposal_id, proposal in proposals.items() if proposal.get("sessionId") == session_id]
-            for proposal_id in expired:
-                proposals.pop(proposal_id, None)
-    return {"sessionId": session_id, "videoIds": selected}
-
-
-def get_agent_video_selection(session_id):
-    session = get_agent_session(session_id)
-    context = session.get("context") if isinstance(session, dict) else {}
-    selected = context.get("agentVideoSelection") if isinstance(context, dict) else []
-    return [str(item) for item in selected if str(item).strip()] if isinstance(selected, list) else []
 
 
 def agent_video_processed_thumbnail_path(video_id):

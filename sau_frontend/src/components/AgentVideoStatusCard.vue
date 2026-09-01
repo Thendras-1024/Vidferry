@@ -14,14 +14,15 @@
         <el-image v-if="video.thumbnail" :src="video.thumbnail" fit="cover" class="video-cover" />
         <div class="video-copy">
           <strong :title="video.originalTitle || video.title">{{ video.title || '未命名视频' }}</strong>
-          <small v-if="video.shortCode" class="video-code">编号 {{ video.shortCode }}</small>
+          <small>原视频标题：{{ video.originalTitle || video.title || '未知' }}</small>
           <span>{{ video.detail }}</span>
+          <small>发布时间：{{ formatPublishedDate(video.publishedAt) }}</small>
+          <small>分组：{{ video.groupName || '未分组' }}</small>
           <small v-if="video.processVersion">处理版本 {{ video.processVersion }}</small>
           <small v-if="video.latestJob?.status">最近任务 {{ video.latestJob.status }}{{ video.latestJob.step ? ` · ${video.latestJob.step}` : '' }}</small>
           <small v-if="video.latestJob?.message">{{ video.latestJob.message }}</small>
           <small v-if="video.publishedPlatforms?.length">已发布 {{ video.publishedPlatforms.map(item => item.platform).join('、') }}</small>
           <small v-else-if="video.hasPublishDraft">已有本地发布稿</small>
-          <small>{{ formatBeijingTime(video.updatedAt) }}</small>
         </div>
       </label>
     </div>
@@ -46,12 +47,15 @@ const props = defineProps({
 const emit = defineEmits(['update:selection', 'page'])
 
 const isSelected = videoId => props.selection.includes(videoId)
+const formatPublishedDate = value => formatBeijingTime(value, {
+  year: 'numeric', month: 'numeric', day: 'numeric'
+}) || '未知'
 
 const toggle = (videoId, checked) => {
   const next = new Set(props.selection)
   if (checked) next.add(videoId)
   else next.delete(videoId)
-  emit('update:selection', [...next], props.card.cardId)
+  emit('update:selection', [...next])
 }
 </script>
 
@@ -123,10 +127,6 @@ footer span,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.video-code {
-  font-family: Consolas, 'Courier New', monospace;
 }
 
 .empty {

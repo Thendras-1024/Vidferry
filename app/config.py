@@ -208,6 +208,14 @@ def _env_float_list(name, default, minimum=None, maximum=None):
 
 
 AGENT_ENABLED = _env_bool("AGENT_ENABLED", True)
+# 新意图编排只增加可选结果字段；关闭时继续使用既有规则与 ReAct 响应。
+AGENT_INTENT_ORCHESTRATION_ENABLED = _env_bool("AGENT_INTENT_ORCHESTRATION_ENABLED", False)
+LANGFUSE_ENABLED = _env_bool("LANGFUSE_ENABLED", False)
+LANGFUSE_HOST = _env_text("LANGFUSE_HOST", "http://127.0.0.1:3300").rstrip("/")
+LANGFUSE_PUBLIC_KEY = _env_text("LANGFUSE_PUBLIC_KEY")
+LANGFUSE_SECRET_KEY = _env_text("LANGFUSE_SECRET_KEY")
+LANGFUSE_ENVIRONMENT = _env_text("LANGFUSE_ENVIRONMENT", "local")
+LANGFUSE_SAMPLE_RATE = _env_float("LANGFUSE_SAMPLE_RATE", 1.0, 0.0, 1.0)
 AGENT_REQUIRE_PREPUBLISH_CHECK = _env_bool("AGENT_REQUIRE_PREPUBLISH_CHECK", True)
 AGENT_BLOCK_LEVEL = _env_text("AGENT_BLOCK_LEVEL", "high").lower() or "high"
 AGENT_MAX_TOOL_ROWS = max(1, min(_env_int("AGENT_MAX_TOOL_ROWS", 20), 50))

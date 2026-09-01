@@ -1,24 +1,6 @@
 <template>
           <section v-if="showPage" class="agent-page">
-            <header class="agent-page-header">
-              <div>
-                <span class="agent-drawer-kicker">PROJECT AGENT</span>
-                <h1>{{ currentAgentTitle }}</h1>
-              </div>
-              <div class="agent-page-status">
-                <span class="status-pulse" :class="{ 'is-warning': agentConfigWarning }" />
-                <span>{{ agentConfigWarning ? '配置待检查' : 'Agent 在线' }}</span>
-                <el-tag size="small" effect="plain" :type="agentSessionSource === 'feishu' ? 'success' : 'info'">{{ agentSessionSourceLabel }}</el-tag>
-              </div>
-            </header>
             <div class="agent-panel">
-              <div class="agent-context-card">
-                <div class="agent-avatar"><el-icon><ChatDotRound /></el-icon></div>
-                <div class="agent-context-copy">
-                  <strong>Vidferry 项目助手</strong>
-                  <span>视频采集、处理、短视频拼接、素材与发布提案</span>
-                </div>
-              </div>
               <div v-if="agentSessionId" class="agent-context-status">
                 <el-button text size="small" class="agent-context-toggle" @click="agentContextDetailsVisible = !agentContextDetailsVisible">
                   {{ agentContextUsageLabel }} · {{ agentCurrentSession?.messageCount || 0 }} 条消息
@@ -33,20 +15,20 @@
                 <span>预估输入 {{ agentContextStats.estimatedInputTokens }} tokens</span>
                 <span>最近实际 {{ agentContextStats.lastPromptTokens || '暂无' }} tokens</span>
                 <span>摘要覆盖至 #{{ agentContextStats.summaryThroughId || 0 }}</span>
-                <span>自动压缩：{{ agentContextStats.compactAfterMessages }} 条或 {{ agentContextStats.compactAfterChars }} 字符</span>
+                <span>冷区 {{ agentContextStats.coldTurnCount || 0 }} 回合 · 阈值 {{ agentContextStats.compactionTriggerTokens }} tokens</span>
               </div>
               <div v-if="agentCompaction.state !== 'idle'" class="agent-compaction-activity" :class="`is-${agentCompaction.state}`" aria-live="polite">
                 <el-icon v-if="agentCompaction.state === 'running'" class="is-loading"><Loading /></el-icon>
                 <span>{{ agentCompaction.message }}</span>
                 <small>{{ agentCompactionElapsedSeconds }} 秒</small>
               </div>
-              <div v-if="!agentSessionReadonly && agentMessages.length === 0" class="agent-quick-panel">
-                <div class="agent-section-title">从当前工作流开始</div>
-                <div class="agent-quick-actions">
-                  <el-button v-for="question in agentQuickQuestions" :key="question" size="small" plain @click="sendAgentMessage(question)">{{ question }}</el-button>
+              <div ref="agentMessagesRef" class="agent-messages" :class="{ 'is-empty': agentMessages.length === 0 && !agentSessionReadonly }" @scroll.passive="handleAgentMessagesScroll">
+                <div v-if="!agentSessionReadonly && agentMessages.length === 0" class="agent-quick-panel">
+                  <h2 class="agent-empty-title">有什么我能帮你的吗？</h2>
+                  <div class="agent-quick-actions">
+                    <el-button v-for="question in agentQuickQuestions" :key="question" size="small" plain @click="sendAgentMessage(question)">{{ question }}</el-button>
+                  </div>
                 </div>
-              </div>
-              <div ref="agentMessagesRef" class="agent-messages" @scroll.passive="handleAgentMessagesScroll">
                 <div v-if="agentOlderMessagesLoading" class="agent-older-loading" aria-live="polite">
                   <el-icon class="is-loading"><Loading /></el-icon><span>正在加载更早消息</span>
                 </div>
@@ -55,10 +37,16 @@
                   <div class="agent-message-content">
                     <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                       <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon><span>{{ message.statusMessage || '正在思考' }}</span>
-                    </div>
-                    <span v-if="message.content">{{ message.content }}</span>
+                  </div>
+                  <span v-if="message.content">{{ message.content }}</span>
                   </div>
                   <AgentTaskPlan :task-plan="message.taskPlan" />
+                  <AgentApprovalDialog
+                    v-if="message.approvalRequest && isCurrentAgentApproval(message)"
+                    :request="message.approvalRequest"
+                    :submitting="message.approvalSubmitting"
+                    @resolve="resolveAgentApproval(message, $event)"
+                  />
                   <AgentVideoStatusCard
                     v-for="card in (message.cards || []).filter(item => item.type === 'video_status')"
                     :key="`${message.id}-${card.cardId}`"
@@ -79,7 +67,7 @@
                   />
                   <section v-if="message.importProposal" class="agent-proposal">
                     <div class="agent-proposal-title">
-                      <span>待确认线索</span><strong>{{ message.importProposal.items?.length || 0 }}</strong>
+                      <span>待确认线索 · {{ message.importProposal.groupName || '未分类' }}</span><strong>{{ message.importProposal.items?.length || 0 }}</strong>
                     </div>
                     <el-checkbox-group v-if="message.importProposal.status === 'pending'" v-model="message.selectedCandidateIds" class="agent-proposal-list">
                       <el-checkbox v-for="item in message.importProposal.items || []" :key="item.id" :value="item.id" class="agent-proposal-item">
@@ -141,10 +129,22 @@
                   </section>
                   <section v-if="message.executionProposal" class="agent-proposal">
                     <div class="agent-proposal-title"><span>待确认操作</span><strong>{{ message.executionProposal.actionLabel }}</strong></div>
-                    <p class="agent-proposal-description">{{ message.executionProposal.video?.title || '当前视频' }}</p>
-                    <el-checkbox-group v-if="message.executionProposal.status === 'pending'" v-model="message.selectedExecutionVideoIds" class="agent-proposal-list">
+                    <el-checkbox-group v-if="message.executionProposal.status === 'pending'" v-model="message.selectedExecutionVideoIds" class="agent-proposal-list agent-execution-video-list">
                       <el-checkbox v-for="video in message.executionProposal.videos || []" :key="video.id" :value="video.id" class="agent-proposal-item">
-                        <span class="agent-proposal-copy"><strong>{{ video.title || video.id }}</strong><small>{{ [video.shortCode, video.channel, video.duration].filter(Boolean).join(' · ') }}</small></span>
+                        <span class="agent-proposal-copy">
+                          <strong>{{ video.chineseTitle || video.title || video.originalTitle || video.id }}</strong>
+                          <small>原视频标题：{{ video.originalTitle || video.title || '未知' }}</small>
+                          <small>{{ [video.channel, video.duration].filter(Boolean).join(' · ') }}</small>
+                        </span>
+                      </el-checkbox>
+                    </el-checkbox-group>
+                    <el-checkbox-group v-else-if="message.executionProposal.status === 'confirmed'" v-model="message.selectedExecutionVideoIds" class="agent-proposal-list agent-execution-video-list is-readonly">
+                      <el-checkbox v-for="video in (message.executionProposal.videos || []).filter(item => (message.executionProposal.selectedIds || message.executionProposal.videoIds || []).includes(item.id))" :key="video.id" :value="video.id" disabled class="agent-proposal-item">
+                        <span class="agent-proposal-copy">
+                          <strong>{{ video.chineseTitle || video.title || video.originalTitle || video.id }}</strong>
+                          <small>原视频标题：{{ video.originalTitle || video.title || '未知' }}</small>
+                          <small>{{ [video.channel, video.duration].filter(Boolean).join(' · ') }}</small>
+                        </span>
                       </el-checkbox>
                     </el-checkbox-group>
                     <el-checkbox-group v-if="message.executionProposal.status === 'pending' && message.executionProposal.requiresTargets" v-model="message.selectedExecutionAccountIds" class="agent-proposal-targets" @change="normalizeExecutionAccountSelection(message)">
@@ -155,17 +155,12 @@
                     </el-checkbox-group>
                     <el-date-picker v-if="message.executionProposal.status === 'pending' && message.executionProposal.requiresSchedule" v-model="message.executionScheduledAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" placeholder="选择发布时间" class="agent-proposal-schedule" />
                     <el-date-picker v-else-if="message.executionProposal.status === 'confirmed' && message.executionProposal.requiresSchedule" v-model="message.executionScheduledAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" class="agent-proposal-schedule" disabled />
-                    <div v-if="message.executionProposal.requiresProcessingOptions" class="agent-processing-options" :class="{ 'is-readonly': message.executionProposal.status !== 'pending' }">
-                      <span>处理选项</span>
-                      <label class="agent-processing-option">
-                        <el-switch v-model="message.executionProcessingOptions.watermarkEnabled" size="small" :aria-label="`水印：${message.executionProcessingOptions.watermarkEnabled ? '开启' : '关闭'}`" :disabled="message.executionProposal.status !== 'pending'" />
-                        <span>水印：{{ message.executionProcessingOptions.watermarkEnabled ? '开启' : '关闭' }}</span>
-                      </label>
-                      <label class="agent-processing-option">
-                        <el-switch v-model="message.executionProcessingOptions.commentBurnEnabled" size="small" :aria-label="`评论烧制：${message.executionProcessingOptions.commentBurnEnabled ? '开启' : '关闭'}`" :disabled="message.executionProposal.status !== 'pending'" />
-                        <span>评论烧制：{{ message.executionProcessingOptions.commentBurnEnabled ? '开启' : '关闭' }}</span>
-                      </label>
-                    </div>
+                    <AgentProcessingOptions
+                      v-if="message.executionProposal.requiresProcessingOptions"
+                      v-model="message.executionProcessingOptions"
+                      :capabilities="message.executionProposal.processingOptionCapabilities"
+                      :readonly="message.executionProposal.status !== 'pending'"
+                    />
                     <div v-if="message.executionProposal.status === 'pending'" class="agent-proposal-action">
                       <el-button type="primary" size="small" :loading="message.executing" :disabled="!canConfirmAgentExecution(message)" @click="confirmAgentExecution(message)">
                         确认{{ message.executionProposal.actionLabel }}
@@ -199,7 +194,7 @@
                     </el-tooltip>
                   </div>
                 </div>
-                <div v-if="agentMessages.length === 0" class="agent-empty">
+                <div v-if="agentMessages.length === 0 && agentSessionReadonly" class="agent-empty">
                   <el-icon><ChatDotRound /></el-icon><strong>开始一个新对话</strong><span>询问当前视频工作流、账号状态或发布进度。</span>
                 </div>
               </div>
@@ -210,12 +205,16 @@
                   <span :title="agentVideoContext.title">{{ agentVideoContext.title || '未命名视频' }}</span>
                   <el-tag size="small" effect="plain">{{ agentVideoContext.publishedPlatforms?.length || 0 }} 个平台</el-tag>
                 </div>
-                <div v-if="agentVideoSelection.length" class="agent-video-selection">
-                  <span>已选 {{ agentVideoSelection.length }} 个视频</span>
-                  <el-button text size="small" :disabled="agentLoading" @click="clearAgentVideoSelection">清空</el-button>
-                </div>
+                <AgentVideoSelectionTray
+                  v-if="agentVideoSelection.length"
+                  :count="agentVideoSelection.length"
+                  :videos="agentVideoSelectionItems"
+                  :disabled="agentLoading || agentSessionReadonly"
+                  @remove="removeAgentVideoSelection"
+                  @clear="clearAgentVideoSelection"
+                />
                 <div class="agent-composer">
-                  <el-input ref="agentInputRef" v-model="agentInput" type="textarea" :rows="3" maxlength="500" show-word-limit :disabled="agentSessionReadonly" :placeholder="agentSessionReadonly ? '飞书会话仅可查看' : '询问视频采集、处理、素材或发布状态'" @keydown="handleAgentInputKeydown" />
+                  <el-input ref="agentInputRef" v-model="agentInput" type="textarea" :rows="3" :disabled="agentSessionReadonly" :placeholder="agentSessionReadonly ? '飞书会话仅可查看' : '询问视频采集、处理、素材或发布状态'" @input="limitAgentInput" @keydown="handleAgentInputKeydown" />
                   <el-button class="agent-send-button" type="primary" :loading="agentLoading" :disabled="agentSessionReadonly || !agentInput.trim()" circle aria-label="发送" @click="sendAgentMessage()">
                     <el-icon><Promotion /></el-icon>
                   </el-button>
@@ -245,6 +244,9 @@
               <el-icon><Clock /></el-icon>
             </el-button>
           </el-tooltip>
+          <el-tooltip content="管理长期记忆" placement="bottom">
+            <el-button text circle aria-label="管理长期记忆" @click="emit('open-memory')"><el-icon><CollectionTag /></el-icon></el-button>
+          </el-tooltip>
           <el-button text circle title="新建对话" aria-label="新建对话" @click="newAgentConversation">
             <el-icon><Plus /></el-icon>
           </el-button>
@@ -256,10 +258,14 @@
             <el-icon><Plus /></el-icon>
             新对话
           </el-button>
-          <div v-if="agentVideoSelection.length" class="agent-video-selection">
-            <span>已选 {{ agentVideoSelection.length }} 个视频</span>
-            <el-button text size="small" :disabled="agentLoading" @click="clearAgentVideoSelection">清空</el-button>
-          </div>
+          <AgentVideoSelectionTray
+            v-if="agentVideoSelection.length"
+            :count="agentVideoSelection.length"
+            :videos="agentVideoSelectionItems"
+            :disabled="agentLoading || agentSessionReadonly"
+            @remove="removeAgentVideoSelection"
+            @clear="clearAgentVideoSelection"
+          />
           <el-input
             v-model="agentHistoryQuery"
             class="agent-session-search"
@@ -344,7 +350,7 @@
           <span>预估输入 {{ agentContextStats.estimatedInputTokens }} tokens</span>
           <span>最近实际 {{ agentContextStats.lastPromptTokens || '暂无' }} tokens</span>
           <span>摘要覆盖至 #{{ agentContextStats.summaryThroughId || 0 }}</span>
-          <span>自动压缩：{{ agentContextStats.compactAfterMessages }} 条或 {{ agentContextStats.compactAfterChars }} 字符</span>
+          <span>冷区 {{ agentContextStats.coldTurnCount || 0 }} 回合 · 阈值 {{ agentContextStats.compactionTriggerTokens }} tokens</span>
         </div>
         <div v-if="agentCompaction.state !== 'idle'" class="agent-compaction-activity" :class="`is-${agentCompaction.state}`" aria-live="polite">
           <el-icon v-if="agentCompaction.state === 'running'" class="is-loading"><Loading /></el-icon>
@@ -443,10 +449,9 @@
             v-model="agentInput"
             type="textarea"
             :rows="3"
-            maxlength="500"
-            show-word-limit
             :disabled="agentSessionReadonly"
             :placeholder="agentSessionReadonly ? '手机端会话仅可查看' : (agentVideoContext && agentIncludeVideoContext ? '询问这个视频的发布或处理信息' : '例如：已处理但还没发布的视频有哪些？')"
+            @input="limitAgentInput"
             @keydown="handleAgentInputKeydown"
           />
           <el-button type="primary" :loading="agentLoading" :disabled="agentSessionReadonly" @click="sendAgentMessage()">
@@ -513,11 +518,14 @@
 </template>
 <script setup>
 import { reactive, toRefs } from 'vue'
-import { ChatDotRound, Clock, Delete, DocumentCopy, Loading, Plus, Promotion, RefreshRight, Search } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, CollectionTag, Delete, DocumentCopy, Loading, Plus, Promotion, RefreshRight, Search } from '@element-plus/icons-vue'
 import AgentCopywritingProposal from '@/components/AgentCopywritingProposal.vue'
+import AgentApprovalDialog from '@/components/AgentApprovalDialog.vue'
+import AgentProcessingOptions from '@/components/AgentProcessingOptions.vue'
 import AgentResultCard from '@/components/AgentResultCard.vue'
 import AgentTaskPlan from '@/components/AgentTaskPlan.vue'
 import AgentVideoStatusCard from '@/components/AgentVideoStatusCard.vue'
+import AgentVideoSelectionTray from '@/components/AgentVideoSelectionTray.vue'
 
 const props = defineProps({
   workspace: { type: Object, required: true },
@@ -525,18 +533,19 @@ const props = defineProps({
   agentConfigWarning: { type: String, default: '' },
   formatAgentSessionTime: { type: Function, required: true }
 })
+const emit = defineEmits(['open-memory'])
 
 const {
   agentDrawerVisible, agentLoading, agentInput, agentSessionId, agentMessages, agentMessagesRef,
   agentOlderMessagesLoading, agentHasOlderMessages, agentMessagesBeforeId, agentSessionRestoreLoading,
-  agentInputRef, agentRetryContext, agentVideoContext, agentIncludeVideoContext, agentVideoSelection, agentHistoryVisible,
+  agentInputRef, agentRetryContext, agentVideoContext, agentIncludeVideoContext, agentVideoSelection, agentVideoSelectionItems, agentHistoryVisible,
   agentHistoryLoading, agentHistory, agentHistoryRange, agentHistorySource, agentHistoryQuery,
   agentFiltersVisible, agentCurrentSession, agentContextStats, agentContextDetailsVisible, agentCompaction, agentContextUsageLabel, agentCompactionElapsedSeconds, agentSessionSource, agentSessionSourceLabel, agentSessionReadonly,
-  agentQuickQuestions, workspaceTitle, currentAgentTitle, sortedAgentHistory, agentContextLabel, currentAgentContext, agentVideoSelectionForCard,
+  agentQuickQuestions, workspaceTitle, currentAgentTitle, hasPendingAgentApproval, isCurrentAgentApproval, sortedAgentHistory, agentContextLabel, currentAgentContext, agentVideoSelectionForCard,
   scrollAgentMessages, loadOlderAgentMessages, handleAgentMessagesScroll, newAgentConversation, startAgentConversation,
-  sendAgentMessage, selectAgentVideoCard, updateAgentVideoSelection, clearAgentVideoSelection, loadAgentVideoStatusCardPage, showAgentMessageTools, copyAgentMessage, loadAgentHistory, openAgentHistory, openAgentWorkbench,
+  sendAgentMessage, limitAgentInput, selectAgentVideoCard, updateAgentVideoSelection, removeAgentVideoSelection, clearAgentVideoSelection, loadAgentVideoStatusCardPage, showAgentMessageTools, copyAgentMessage, loadAgentHistory, openAgentHistory, openAgentWorkbench,
   selectAgentSession, compactCurrentAgentSession, handleAgentSessionCommand, removeAgentSession, prepareAgentRetry, handleAgentInputKeydown,
-  confirmAgentAction, handleAskAgentEvent,
+  confirmAgentAction, resolveAgentApproval, handleAskAgentEvent,
   normalizeImportAccountSelection, canConfirmAgentImport, confirmAgentImport, canConfirmCandidateAnalysis, confirmCandidateAnalysis,
   normalizeExecutionAccountSelection, canConfirmAgentExecution, confirmAgentExecution,
   agentWorkflowStatusLabel, agentWorkflowStageLabel, agentTaskNeedsPublishConfirmation, resolveAgentTaskPublishConfirmation,
@@ -547,6 +556,7 @@ const candidateMetadataScoreHint = item => {
   const signals = Array.isArray(item?.metadataSignals) ? item.metadataSignals.filter(Boolean) : []
   return ['仅用于本次候选排序，不代表题材整体热度。', ...signals].join('；')
 }
+
 </script>
 
 <style scoped>
@@ -586,8 +596,7 @@ const candidateMetadataScoreHint = item => {
 }
 
 .agent-proposal-copy strong,
-.agent-proposal-copy small,
-.agent-proposal-description {
+.agent-proposal-copy small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -598,7 +607,35 @@ const candidateMetadataScoreHint = item => {
   color: var(--el-text-color-secondary);
 }
 
-.agent-proposal-description,
+.agent-execution-video-list .agent-proposal-item {
+  align-items: flex-start;
+  height: auto;
+  min-height: 0;
+  padding: 3px 0;
+  white-space: normal;
+}
+
+.agent-execution-video-list :deep(.el-checkbox__label) {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+}
+
+.agent-execution-video-list .agent-proposal-copy {
+  width: 100%;
+  gap: 4px;
+}
+
+.agent-execution-video-list .agent-proposal-copy strong,
+.agent-execution-video-list .agent-proposal-copy small {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
 .agent-proposal-result {
   margin: 0 0 8px;
   font-size: 12px;
@@ -679,18 +716,6 @@ const candidateMetadataScoreHint = item => {
 
 .candidate-analysis-result .is-error {
   color: var(--el-color-danger);
-}
-
-.agent-video-selection {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 6px 8px;
-  border-left: 3px solid var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-  font-size: 12px;
 }
 
 .agent-task-progress {
