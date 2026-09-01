@@ -7,22 +7,22 @@
         <p>统一查看下载原视频、处理后视频和补充素材。</p>
       </div>
       <div class="summary-strip">
-        <div class="summary-item">
+        <button type="button" class="summary-item" @click="scrollToMaterialSection('processed')">
           <span>处理后视频</span>
           <strong>{{ processedTotal }}</strong>
-        </div>
-        <div class="summary-item">
+        </button>
+        <button type="button" class="summary-item" @click="scrollToMaterialSection('downloaded')">
           <span>下载原视频</span>
           <strong>{{ downloadedTotal }}</strong>
-        </div>
-        <div class="summary-item">
+        </button>
+        <button type="button" class="summary-item" @click="scrollToMaterialSection('other')">
           <span>补充视频素材</span>
           <strong>{{ otherTotal }}</strong>
-        </div>
+        </button>
       </div>
     </section>
 
-    <section class="toolbar-card">
+    <section ref="uploadToolbarRef" class="toolbar-card">
       <el-input
         v-model="searchKeyword"
         placeholder="搜索标题、博主、链接、文件名"
@@ -49,7 +49,7 @@
       </div>
     </section>
 
-    <section class="material-section primary-section">
+    <section ref="processedSectionRef" class="material-section primary-section">
       <div class="section-header">
         <div>
           <span class="section-kicker">已完成处理</span>
@@ -118,7 +118,7 @@
       </div>
     </section>
 
-    <section class="material-section">
+    <section ref="downloadedSectionRef" class="material-section">
       <div class="section-header">
         <div>
           <span class="section-kicker">原始视频</span>
@@ -186,7 +186,7 @@
       </div>
     </section>
 
-    <section v-if="otherMaterials.length > 0" class="material-section">
+    <section v-if="otherMaterials.length > 0" ref="otherSectionRef" class="material-section">
       <div class="section-header">
         <div>
           <span class="section-kicker">补充视频素材</span>
@@ -360,7 +360,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { InfoFilled, Plus, Refresh, Upload, VideoCamera } from '@element-plus/icons-vue'
 import { ElButton, ElIcon, ElMessage, ElMessageBox, ElPopover, ElTag } from 'element-plus'
 import { materialApi } from '@/api/material'
@@ -404,6 +404,10 @@ const otherMaterials = ref([])
 const processedTotal = ref(0)
 const downloadedTotal = ref(0)
 const otherTotal = ref(0)
+const uploadToolbarRef = ref(null)
+const processedSectionRef = ref(null)
+const downloadedSectionRef = ref(null)
+const otherSectionRef = ref(null)
 const processedPagination = reactive({ page: 1, pageSize: 10 })
 const downloadedPagination = reactive({ page: 1, pageSize: 10 })
 let searchTimer = null
@@ -791,7 +795,16 @@ watch(fileList, (newList) => {
   customFilename.value = ''
 })
 
-const materialCacheKey = (sourceType, pagination) => `materials:${sourceType}:${materialGroupId.value || 'all'}:${searchKeyword.value.trim()}:${pagination.page}:${pagination.pageSize}`
+const materialCacheKey = (sourceType, pagination) => `materials:visible:${sourceType}:${materialGroupId.value || 'all'}:${searchKeyword.value.trim()}:${pagination.page}:${pagination.pageSize}`
+
+const scrollToMaterialSection = (section) => {
+  const target = section === 'processed'
+    ? processedSectionRef.value
+    : section === 'downloaded'
+      ? downloadedSectionRef.value
+      : otherSectionRef.value || uploadToolbarRef.value
+  nextTick(() => target?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+}
 
 const applyMaterialPage = (sourceType, payload = {}) => {
   const list = payload.items || []
@@ -816,7 +829,8 @@ const loadMaterialPage = async (sourceType, pagination, { force = false } = {}) 
     sourceType,
     page: pagination.page,
     pageSize: pagination.pageSize,
-    keyword: searchKeyword.value.trim()
+    keyword: searchKeyword.value.trim(),
+    excludePurged: true
   }
   if (sourceType !== 'other' && materialGroupId.value) params.groupId = materialGroupId.value
   const cacheKey = materialCacheKey(sourceType, pagination)
@@ -1276,10 +1290,20 @@ $ink-strong: var(--vf-text-primary);
 .summary-item {
   display: grid;
   gap: 6px;
+  width: 100%;
   padding: 14px;
   border: 1px solid rgba(37, 99, 235, 0.12);
   border-radius: 8px;
   background: var(--vf-surface-hover);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+
+  &:focus-visible {
+    outline: 2px solid $accent-blue;
+    outline-offset: 2px;
+  }
 
   span {
     color: var(--vf-text-regular);

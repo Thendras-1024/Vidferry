@@ -563,6 +563,13 @@ def _execute_publish_target(task):
             retry_source=task.get("retrySource") or "",
             owner_user_id=task.get("ownerUserId"),
         )
+        if not published_ids:
+            backend_logger.error(
+                "publish local status persistence incomplete : publish_task_id = %s | platform_type = %s | persisted_video_count = 0",
+                task.get("publishTaskId") or "-",
+                platform_type,
+            )
+            raise RuntimeError("发布成功但本地发布状态保存失败")
         result.update({
             "publishedVideoIds": published_ids,
             "status": "confirmed",

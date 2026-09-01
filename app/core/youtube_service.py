@@ -276,14 +276,14 @@ def upsert_youtube_videos(videos, query, owner_user_id):
     return result["items"]
 
 
-def _youtube_video_status_clause(status):
+def _youtube_video_status_clause(status, video_table="youtube_videos"):
     active_job_sql = """video_id IN (
             SELECT video_id FROM youtube_workflow_jobs
-            WHERE owner_user_id = youtube_videos.owner_user_id
+            WHERE owner_user_id = {video_table}.owner_user_id
               AND status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish') AND video_id IS NOT NULL AND video_id != ''
-        )"""
-    failed_job_sql = _relevant_job_status_exists_sql("failed")
-    abnormal_job_sql = _relevant_job_status_exists_sql("abnormal")
+        )""".format(video_table=video_table)
+    failed_job_sql = _relevant_job_status_exists_sql("failed", video_table)
+    abnormal_job_sql = _relevant_job_status_exists_sql("abnormal", video_table)
     failed_or_abnormal_sql = f"({failed_job_sql} OR {abnormal_job_sql})"
     if status == "initial":
         return f"""(download_status IS NULL OR download_status != 1)
@@ -342,19 +342,19 @@ def _job_status_exists_sql(status):
     )"""
 
 
-def _relevant_job_status_exists_sql(status):
+def _relevant_job_status_exists_sql(status, video_table="youtube_videos"):
     return f"""EXISTS (
         SELECT 1 FROM youtube_workflow_jobs job
-        WHERE job.video_id = youtube_videos.video_id
-          AND job.owner_user_id = youtube_videos.owner_user_id
+        WHERE job.video_id = {video_table}.video_id
+          AND job.owner_user_id = {video_table}.owner_user_id
           AND job.status = '{status}'
           AND (
-            (COALESCE(youtube_videos.download_status, 0) != 1 AND COALESCE(job.step, '') IN ('queued', 'download', 'failed'))
-            OR (COALESCE(youtube_videos.download_status, 0) = 1
-                AND COALESCE(youtube_videos.translate_status, 0) NOT IN (1, 2)
+            (COALESCE({video_table}.download_status, 0) != 1 AND COALESCE(job.step, '') IN ('queued', 'download', 'failed'))
+            OR (COALESCE({video_table}.download_status, 0) = 1
+                AND COALESCE({video_table}.translate_status, 0) NOT IN (1, 2)
                 AND COALESCE(job.step, '') IN ('queued', 'subtitle', 'analysis', 'editing', 'failed'))
-            OR (COALESCE(youtube_videos.translate_status, 0) IN (1, 2)
-                AND COALESCE(youtube_videos.publish_status, 0) != 1
+            OR (COALESCE({video_table}.translate_status, 0) IN (1, 2)
+                AND COALESCE({video_table}.publish_status, 0) != 1
                 AND COALESCE(job.step, '') IN ('publish', 'failed'))
           )
     )"""

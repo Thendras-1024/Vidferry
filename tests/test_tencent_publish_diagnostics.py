@@ -143,7 +143,7 @@ def test_publish_queue_matches_library_relative_storage_key(tmp_path, monkeypatc
     backend = create_backend_module()
     library_root = tmp_path / "videoFile"
     material_path = library_root / "1" / "material.mp4"
-    monkeypatch.setattr(backend, "_PUBLISH_LIBRARY_BASE_DIR", tmp_path)
+    monkeypatch.setattr(backend, "BASE_DIR", tmp_path)
 
     assert backend._publish_material_lookup_values(material_path) == [
         str(material_path),

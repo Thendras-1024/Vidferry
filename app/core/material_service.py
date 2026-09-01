@@ -15,6 +15,19 @@ def _material_file_path(record):
     return Path(BASE_DIR / "videoFile" / raw_path)
 
 
+def _material_file_lookup_values(file_path):
+    values = [str(file_path or "")]
+    try:
+        relative_path = Path(file_path).resolve().relative_to(
+            Path(BASE_DIR / "videoFile").resolve()
+        ).as_posix()
+    except (TypeError, ValueError):
+        return values
+    if relative_path not in values:
+        values.append(relative_path)
+    return values
+
+
 def _material_metadata(record):
     metadata = record.get("metadata") or {}
     if isinstance(metadata, dict):
@@ -648,6 +661,8 @@ def _row_to_material_fast(row, source_video=None, analysis=None, workflow_job=No
 def _material_where(params, owner_user_id):
     where = ["owner_user_id = %s"]
     values = [owner_user_id]
+    if _exclude_purged_materials(params):
+        where.append("COALESCE(NULLIF(status, ''), 'ready') != 'purged'")
     source_type = str(params.get("sourceType") or params.get("source_type") or "").strip()
     video_ids = _split_request_values(params.get("videoIds") or params.get("ids"))
     if source_type == "other":
@@ -696,12 +711,19 @@ def _material_where(params, owner_user_id):
     return (" WHERE " + " AND ".join(where)) if where else "", values
 
 
-def _material_summary(cursor, owner_user_id, keyword=""):
+def _exclude_purged_materials(params):
+    value = (params or {}).get("excludePurged") or (params or {}).get("exclude_purged") or ""
+    return str(value).strip().lower() in {"1", "true", "yes"}
+
+
+def _material_summary(cursor, owner_user_id, keyword="", exclude_purged=False):
     where = "WHERE owner_user_id = %s"
     values = [owner_user_id]
+    if exclude_purged:
+        where += " AND COALESCE(NULLIF(status, ''), 'ready') != 'purged'"
     if keyword:
         like = f"%{keyword}%"
-        where = """WHERE owner_user_id = %s AND (
+        where += """ AND (
             filename ILIKE %s OR original_filename ILIKE %s OR file_path ILIKE %s OR
             storage_key ILIKE %s OR source_video_id ILIKE %s OR metadata ILIKE %s
         )"""
@@ -748,6 +770,7 @@ def list_material_records(params=None, owner_user_id=None):
     page = _parse_positive_int(params.get("page"), 1, 1, 100000)
     page_size = _parse_positive_int(params.get("pageSize"), 20, 1, 100)
     offset = (page - 1) * page_size
+    exclude_purged = _exclude_purged_materials(params)
     with _db_connect() as conn:
         conn.row_factory = True
         cursor = conn.cursor()
@@ -801,7 +824,7 @@ def list_material_records(params=None, owner_user_id=None):
             "total": total,
             "page": page,
             "pageSize": page_size,
-            "summary": _material_summary(cursor, owner_user_id, str(params.get("keyword") or "").strip()),
+            "summary": _material_summary(cursor, owner_user_id, str(params.get("keyword") or "").strip(), exclude_purged),
         }
 
 
@@ -1536,9 +1559,10 @@ def _mark_published_materials(
         conn.row_factory = True
         cursor = conn.cursor()
         for file_path in file_list:
+            lookup_values = _material_file_lookup_values(file_path)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = %s OR storage_key = %s)",
-                (owner_user_id, file_path, file_path),
+                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
+                (owner_user_id, lookup_values, lookup_values),
             )
             record = cursor.fetchone()
             if not record:
@@ -1622,9 +1646,10 @@ def reserve_publish_tasks_pending(tasks, *, cursor=None, skip_duplicates=False):
         platform_type = task.get("platformType")
         platform_name_value = platform_name(platform_type)
         for file_path in file_list:
+            lookup_values = _material_file_lookup_values(file_path)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = %s OR storage_key = %s)",
-                (owner_user_id, file_path, file_path),
+                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
+                (owner_user_id, lookup_values, lookup_values),
             )
             record = cursor.fetchone()
             if not record:

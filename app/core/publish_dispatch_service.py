@@ -5,9 +5,6 @@ import threading
 import uuid
 from pathlib import Path
 
-from conf import BASE_DIR as _PUBLISH_LIBRARY_BASE_DIR
-
-
 class PublishQueueFullError(RuntimeError):
     def __init__(self, scope="global"):
         self.scope = scope
@@ -46,16 +43,7 @@ def _publish_dispatch_progress(targets):
 
 
 def _publish_material_lookup_values(file_path):
-    values = [str(file_path or "")]
-    try:
-        relative_path = Path(file_path).resolve().relative_to(
-            Path(_PUBLISH_LIBRARY_BASE_DIR / "videoFile").resolve()
-        ).as_posix()
-    except (TypeError, ValueError):
-        return values
-    if relative_path not in values:
-        values.append(relative_path)
-    return values
+    return _material_file_lookup_values(file_path)
 
 
 def _publish_dispatch_message(results):
@@ -437,6 +425,9 @@ def run_publish_dispatch_job(job_id):
         cursor.execute("UPDATE publish_dispatch_jobs SET status = %s, message = %s, finished_at = %s, updated_at = %s WHERE id = %s", (status, message, now, now, job_id))
         _reconcile_publish_material_records(cursor, job.get("video_id") or "", owner_user_id=job.get("owner_user_id"))
     _finish_dispatch_source(job, results, status, message)
+    observer = globals().get("agent_telemetry_dispatch_terminal")
+    if callable(observer):
+        observer(job_id, status, message=message)
     _publish_dispatch_wakeup.set()
     return get_publish_dispatch_job(job_id)
 
