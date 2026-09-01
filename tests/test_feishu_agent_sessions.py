@@ -82,3 +82,29 @@ def test_phone_commands_do_not_call_agent():
     assert any("手机端会话" in reply for reply in replies)
     assert any("已切换" in reply for reply in replies)
     assert any("已汇总" in reply for reply in replies)
+
+
+def test_card_approval_rejects_non_active_session():
+    calls = []
+    manager = _SessionManager()
+    robot = FeishuRobot(
+        {"ou_test"},
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+        lambda *_args: None,
+        lambda *_args: None,
+        session_manager=manager,
+        owner_user_id=7,
+    )
+    result = robot.handle_card_action({
+        "event": {
+            "operator": {"open_id": "ou_test"},
+            "action": {"value": {
+                "butlerAction": "agent_approval",
+                "requestId": "request-1",
+                "sessionId": "other-session",
+                "choice": "reject",
+            }},
+        },
+    })
+    assert result["toast"]["type"] == "error"
+    assert not calls

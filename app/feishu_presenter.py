@@ -91,8 +91,34 @@ def _action_buttons():
     }
 
 
-def result_card(answer, tool_results, sanitize=str, *, title="Vidferry 项目管家", template="blue", actions=True):
+def approval_section(approval_request, session_id="", sanitize=str):
+    request = approval_request if isinstance(approval_request, dict) else {}
+    elements = []
+    if request.get("plan"):
+        elements.append({"tag": "markdown", "content": _text(request["plan"], sanitize)[:3000]})
+    buttons = []
+    for index, option in enumerate(request.get("options") or []):
+        buttons.append({
+            "tag": "button",
+            "type": "primary" if index == 0 else "default",
+            "text": {"tag": "plain_text", "content": _text(option.get("label"), sanitize)[:80]},
+            "value": {
+                "butlerAction": "agent_approval",
+                "requestId": request.get("requestId") or "",
+                "sessionId": session_id,
+                "choice": option.get("id") or "",
+            },
+        })
+    if buttons:
+        elements.append({"tag": "column_set", "columns": [{"tag": "column", "elements": [button]} for button in buttons]})
+    return elements
+
+
+def result_card(answer, tool_results, sanitize=str, *, title="Vidferry 项目管家", template="blue", actions=True, approval_request=None, session_id=""):
     elements = [{"tag": "markdown", "content": _text(answer, sanitize)[:3000] or "我暂时没有查到结果。"}]
+    if approval_request:
+        elements.append({"tag": "hr"})
+        elements.extend(approval_section(approval_request, session_id, sanitize))
     for section in tool_sections(tool_results, sanitize):
         elements.append({"tag": "hr"})
         elements.append({"tag": "markdown", "content": f"**{section['title']}**\n{section['content']}"})

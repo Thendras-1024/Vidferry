@@ -221,7 +221,7 @@ class FeishuRobot:
 
     def _process(self, message_id, open_id, text, request_id):
         logger.info(
-            "Feishu Agent prompt request_id=%s source=feishu",
+            "Feishu Agent prompt : request_id = %s | source = feishu",
             request_id,
         )
         try:
@@ -231,16 +231,45 @@ class FeishuRobot:
                     self.reply(message_id, command_reply)
                     return
             session_id = self._active_session_id(open_id)
-            result = self.run_agent(
-                text,
-                session_id=session_id,
-                context={"source": "feishu", "requestId": request_id},
-                owner_user_id=self.owner_user_id,
-            )
+            get_session = getattr(self.session_manager, "get_agent_session", None)
+            pending = self._with_owner(lambda: get_session(session_id)) if callable(get_session) else None
+            pending_request = ((pending or {}).get("context") or {}).get("pendingApproval")
+            if isinstance(pending_request, dict) and pending_request.get("status") == "pending":
+                resolver = getattr(self.session_manager, "_agent_resolve_approval_request", None)
+                if callable(resolver) and pending_request.get("type") == "youtube_import_group":
+                    resolved = self._with_owner(lambda: resolver(
+                        pending_request.get("requestId"), session_id, "other", text,
+                    ))
+                    result = self.run_agent(
+                        resolved.get("resumeMessage") or text,
+                        session_id=session_id,
+                        context={"source": "feishu", "requestId": request_id},
+                        owner_user_id=self.owner_user_id,
+                    )
+                else:
+                    result = self.run_agent(
+                        text,
+                        session_id=session_id,
+                        context={"source": "feishu", "requestId": request_id},
+                        owner_user_id=self.owner_user_id,
+                    )
+            else:
+                result = self.run_agent(
+                    text,
+                    session_id=session_id,
+                    context={"source": "feishu", "requestId": request_id},
+                    owner_user_id=self.owner_user_id,
+                )
             tools = tool_sections(result.get("toolResults"), self.sanitize)
             answer = self.sanitize(result.get("answer"))[:4000]
             try:
-                self.reply_card(message_id, result_card(answer, result.get("toolResults"), self.sanitize))
+                self.reply_card(message_id, result_card(
+                    answer,
+                    result.get("toolResults"),
+                    self.sanitize,
+                    approval_request=result.get("approvalRequest"),
+                    session_id=session_id,
+                ))
             except Exception as exc:
                 logger.warning(
                     "Feishu card reply failed : request_id = %s error_type = %s ; falling back to text",
@@ -259,7 +288,7 @@ class FeishuRobot:
                 ", ".join(section["title"] for section in tools) or "none",
             )
         except Exception:
-            logger.exception("Feishu Agent request failed request_id=%s", request_id)
+            logger.exception("Feishu Agent request failed : request_id = %s | error_type = unexpected", request_id)
             self.reply(message_id, f"处理失败，请稍后重试。请求 ID: {request_id}")
 
     def handle_card_action(self, data):
@@ -269,6 +298,34 @@ class FeishuRobot:
         action = _value(_value(event, "action"), "value", {}) or {}
         if open_id not in self.allowed_open_ids:
             return {"toast": {"type": "error", "content": "当前账号未获授权。"}}
+        if action.get("butlerAction") == "agent_approval":
+            request_id = str(action.get("requestId") or "").strip()
+            session_id = str(action.get("sessionId") or "").strip()
+            choice = str(action.get("choice") or "").strip()
+            resolver = getattr(self.session_manager, "_agent_resolve_approval_request", None)
+            if not request_id or not session_id or not callable(resolver):
+                return {"toast": {"type": "error", "content": "审批请求不可用。"}}
+            if self._active_session_id(open_id) != session_id:
+                return {"toast": {"type": "error", "content": "审批会话已失效，请重新发起。"}}
+            if choice == "other":
+                return {"toast": {"type": "info", "content": "请发送已有分组名称，机器人会继续当前审批。"}}
+            try:
+                resolved = self._with_owner(lambda: resolver(request_id, session_id, choice, ""))
+                if resolved.get("shouldResume") is False:
+                    return {"toast": {"type": "info", "content": "已记录你的选择。"}}
+                result = self.run_agent(
+                    resolved.get("resumeMessage") or "继续执行刚才的任务",
+                    session_id=session_id,
+                    context={"source": "feishu", "approvalResolution": resolved},
+                    owner_user_id=self.owner_user_id,
+                )
+                return {"card": result_card(
+                    result.get("answer"), result.get("toolResults"), self.sanitize,
+                    approval_request=result.get("approvalRequest"), session_id=session_id,
+                )}
+            except Exception:
+                logger.exception("Feishu Agent approval resolve failed : request_id = %s | error_type = unexpected", request_id)
+                return {"toast": {"type": "error", "content": "审批处理失败，请重新发起。"}}
         result = card_action_result(action.get("butlerAction"))
         if result is None:
             return {"toast": {"type": "warning", "content": "该操作不可用。"}}
