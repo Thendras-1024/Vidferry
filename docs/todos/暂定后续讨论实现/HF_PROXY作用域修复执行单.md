@@ -12,7 +12,7 @@
 
 ## 当前问题
 
-当前 [app/config.py](../../app/config.py) 会读取 `HF_PROXY`，并将它写入：
+当前 [app/config.py](../../../app/config.py) 会读取 `HF_PROXY`，并将它写入：
 
 ```text
 HTTP_PROXY
@@ -25,13 +25,13 @@ all_proxy
 
 这些变量属于整个 Python 进程。`deep-translator` 使用 `requests` 发起 Google 翻译请求，因此 Google 翻译也会继承 `HF_PROXY`。
 
-当前 yt-dlp 的基础配置位于 [app/core/youtube_download_service.py](../../app/core/youtube_download_service.py)，视频下载入口位于 [app/core/subtitle_service.py](../../app/core/subtitle_service.py)。
+当前 yt-dlp 的基础配置位于 [app/core/youtube_download_service.py](../../../app/core/youtube_download_service.py)，视频下载入口位于 [app/core/subtitle_service.py](../../../app/core/subtitle_service.py)。
 
 ## 修改方案
 
 ### 1. 移除全局代理注入
 
-修改 [app/config.py](../../app/config.py)：
+修改 [app/config.py](../../../app/config.py)：
 
 - 保留 `HF_PROXY = _env_text("HF_PROXY")`；
 - 删除 `HF_PROXY` 写入所有 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 的代码；
@@ -48,7 +48,7 @@ YTDLP_PROXY = HF_PROXY
 
 ### 2. 给 yt-dlp 基础配置增加局部代理参数
 
-修改 [app/core/youtube_download_service.py](../../app/core/youtube_download_service.py) 中的 `_base_ytdlp_opts()`，增加可选参数，例如：
+修改 [app/core/youtube_download_service.py](../../../app/core/youtube_download_service.py) 中的 `_base_ytdlp_opts()`，增加可选参数，例如：
 
 ```python
 def _base_ytdlp_opts(include_ffmpeg=False, proxy=None):
@@ -62,7 +62,7 @@ def _base_ytdlp_opts(include_ffmpeg=False, proxy=None):
 
 ### 3. 仅在 YouTube 视频下载中使用 HF_PROXY
 
-修改 [app/core/subtitle_service.py](../../app/core/subtitle_service.py) 中的 `_download_youtube_video()`：
+修改 [app/core/subtitle_service.py](../../../app/core/subtitle_service.py) 中的 `_download_youtube_video()`：
 
 ```python
 proxy = YTDLP_PROXY or HF_PROXY
