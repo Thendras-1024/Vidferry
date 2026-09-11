@@ -338,6 +338,49 @@ def update_agent_proposal_state(
     return False
 
 
+def claim_agent_proposal_state(session_id, proposal_id, proposal_key):
+    """Atomically move a pending proposal to executing for the current session owner."""
+    session_id = str(session_id or "").strip()
+    proposal_id = str(proposal_id or "").strip()
+    proposal_key = str(proposal_key or "").strip()
+    if not session_id or not proposal_id or not proposal_key:
+        return False
+    owner_filter, owner_values = _agent_owner_filter(_agent_current_user_id(), "s.owner_user_id")
+    with agent_session_guard(session_id):
+        with _db_connect(row_factory=True) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"""
+                SELECT m.id, m.context
+                FROM agent_messages AS m
+                JOIN agent_sessions AS s ON s.id = m.session_id
+                WHERE m.session_id = %s AND m.role = 'assistant' AND s.deleted_at IS NULL
+                  {owner_filter}
+                ORDER BY m.id DESC
+                FOR UPDATE OF m
+                """,
+                (session_id, *owner_values),
+            )
+            for row in cursor.fetchall():
+                context = _agent_json_loads(row["context"], {})
+                context = dict(context) if isinstance(context, dict) else {}
+                proposal = context.get(proposal_key)
+                if not isinstance(proposal, dict) or proposal.get("proposalId") != proposal_id:
+                    continue
+                if proposal.get("status") not in (None, "", "pending"):
+                    return False
+                proposal = dict(proposal)
+                proposal["status"] = "executing"
+                context[proposal_key] = proposal
+                cursor.execute(
+                    "UPDATE agent_messages SET context = %s WHERE id = %s",
+                    (_agent_json_dumps(context), row["id"]),
+                )
+                conn.commit()
+                return True
+    return False
+
+
 def get_agent_proposal_state(session_id, proposal_key, proposal_id):
     """读取当前账号会话中已保存的交互提案，用于进程重启后的恢复。"""
     session_id = str(session_id or "").strip()

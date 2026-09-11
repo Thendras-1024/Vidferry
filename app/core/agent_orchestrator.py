@@ -35,7 +35,7 @@ class _AgentState(TypedDict, total=False):
     answer: str
 
 
-_AGENT_IMPORT_PROPOSAL_TTL_SECONDS = 15 * 60
+_AGENT_IMPORT_PROPOSAL_TTL_SECONDS = 30 * 60
 _AGENT_IMPORT_PROPOSALS = {}
 _AGENT_IMPORT_PROPOSALS_LOCK = _threading.Lock()
 _AGENT_APPROVAL_TTL_SECONDS = 15 * 60
@@ -52,6 +52,8 @@ _AGENT_CHINESE_COUNTS = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五"
 _AGENT_PUBLISH_MIN_LEAD_MINUTES = 125
 _AGENT_REQUEST_USAGE = _ContextVar("agent_request_usage", default=None)
 _VIDEO_LEADS_TOOL_NAMES = {"get_selected_video_leads"}
+_PENDING_DOWNLOAD_TOOL_NAMES = {"list_pending_download_videos"}
+_YOUTUBE_SEARCH_TOOL_NAMES = {"search_youtube_candidates"}
 _AGENT_MESSAGE_MAX_CHARS = 1000
 _AGENT_EXECUTION_PROCESSING_OPTION_KEYS = (
     "processVersion", "subtitleLanguage", "subtitleMode", "burnProfile", "subtitleSize", "translatorLabel",
@@ -377,11 +379,21 @@ def _normalize_agent_tool_args(name, args):
             if normalized.get(key) not in (None, ""):
                 normalized[key] = max(0, int(float(normalized[key])))
         normalized["publishedAfter"] = str(normalized.get("publishedAfter") or "").strip()
+        normalized["publishedBefore"] = str(normalized.get("publishedBefore") or "").strip()
     return normalized
 
 
 def _agent_youtube_url(message):
-    match = _re.search(r"https?://[^\s<>\"']*(?:youtube\.com|youtu\.be)[^\s<>\"']*", str(message or ""), _re.I)
+    text = str(message or "")
+    match = _re.search(
+        r"https://(?:www\.)?youtube\.com/watch\?v=[A-Za-z0-9_-]{11}|"
+        r"https://youtu\.be/[A-Za-z0-9_-]{11}(?:\?[A-Za-z0-9_=&%-]*)?",
+        text,
+        _re.I,
+    )
+    if match:
+        return match.group(0)
+    match = _re.search(r"https?://[^\s<>\"']*(?:youtube\.com|youtu\.be)[^\s<>\"']*", text, _re.I)
     return match.group(0).rstrip("，。,.!！?)）]}") if match else ""
 
 
@@ -402,6 +414,12 @@ def _agent_search_filters(text):
         if _re.search(pattern, source):
             filters["publishedAfter"] = (_datetime.date.today() - _datetime.timedelta(days=days)).isoformat()
             break
+    after_date = _re.search(r"(20\d{2}-\d{2}-\d{2})\s*(?:之后|以后|起|以来)", source)
+    before_date = _re.search(r"(20\d{2}-\d{2}-\d{2})\s*(?:之前|以前|截止|截至)", source)
+    if after_date:
+        filters["publishedAfter"] = after_date.group(1)
+    if before_date:
+        filters["publishedBefore"] = before_date.group(1)
     views = _re.search(
         r"(?:(?:播放量|观看量|views?)\s*(?:大于|超过|高于|不少于|至少|>=|>)\s*(?P<prefix>(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?)|(?:大于|超过|高于|不少于|至少|>=|>)\s*(?P<suffix>(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?)\s*(?:播放量|观看量|views?))",
         source,
@@ -412,12 +430,23 @@ def _agent_search_filters(text):
     duration = _re.search(r"(?:时长)?\s*(?:不超过|小于|少于|最多|以内|<=|<)\s*(\d+(?:\.\d+)?)\s*(?:分钟|分|min(?:ute)?s?)", source, _re.I)
     if duration:
         filters["maxDurationSeconds"] = int(float(duration.group(1)) * 60)
+    min_duration = _re.search(r"(?:时长)?\s*(?:不少于|至少|不短于|大于|超过|>=|>)\s*(\d+(?:\.\d+)?)\s*(?:分钟|分|min(?:ute)?s?)", source, _re.I)
+    if min_duration:
+        filters["minDurationSeconds"] = int(float(min_duration.group(1)) * 60)
     return {key: value for key, value in filters.items() if value is not None}
+
+
+def _agent_has_pending_download_request(message):
+    text = str(message or "").lower()
+    return bool(_re.search(
+        r"待下载|带下载|未下载|尚未下载|还没下载|还没有下载|没有下载|没下载|未成功下载|下载队列|下载清单|下载列表|需要下载|可以下载|下载视频(?:有哪|有哪些|有什么)|(?:有哪|有哪些|有什么)下载视频",
+        text,
+    ))
 
 
 def _agent_has_local_video_status_request(message):
     text = str(message or "").lower()
-    return any(word in text for word in (
+    return _agent_has_pending_download_request(text) or any(word in text for word in (
         "待处理", "初始", "还没处理",
         "已下载", "下载了",
         "已处理", "处理后", "未发布",
@@ -435,6 +464,8 @@ def _agent_has_selected_video_lead_request(message):
 def _agent_search_request(message):
     text = str(message or "").strip()
     if _agent_youtube_url(text):
+        return None
+    if _agent_has_pending_download_request(text):
         return None
     if _agent_has_local_video_status_request(text):
         return None
@@ -464,6 +495,7 @@ def _agent_search_request(message):
     query = _re.sub(r"^\d+\s+", "", query)
     filters = _agent_search_filters(query)
     query = _re.sub(r"近(?:一|1)周|近(?:一个|1个|一)月|近(?:三|3)个月", "", query)
+    query = _re.sub(r"20\d{2}-\d{2}-\d{2}\s*(?:之后|以后|起|以来|之前|以前|截止|截至)", "", query)
     query = _re.sub(
         r"(?:(?:播放量|观看量|views?)\s*(?:大于|超过|高于|不少于|至少|>=|>)\s*(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?|(?:大于|超过|高于|不少于|至少|>=|>)\s*(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?\s*(?:播放量|观看量|views?))",
         "",
@@ -471,6 +503,7 @@ def _agent_search_request(message):
         flags=_re.I,
     )
     query = _re.sub(r"(?:时长)?\s*(?:不超过|小于|少于|最多|以内|<=|<)\s*\d+(?:\.\d+)?\s*(?:分钟|分|min(?:ute)?s?)", "", query, flags=_re.I)
+    query = _re.sub(r"(?:时长)?\s*(?:不少于|至少|不短于|大于|超过|>=|>)\s*\d+(?:\.\d+)?\s*(?:分钟|分|min(?:ute)?s?)", "", query, flags=_re.I)
     query = _re.sub(
         r"(?:(?:今天|明天|后天)\s*)?(?:(?:凌晨|早上|上午|中午|下午|晚上)\s*)?(?:\d{1,2}|[一二两三四五六七八九十]+)\s*(?:点|时)(?:\s*(?:\d{1,2}分?|半))?\s*(?:发布|分发)",
         "",
@@ -580,6 +613,11 @@ def _agent_intent_route(message, page_context=None):
         local_tools = [("list_material_records", {})]
     elif _agent_has_selected_video_lead_request(text):
         local_tools = [("load_skill", {"name": "video-leads"}), ("get_selected_video_leads", {})]
+    elif _agent_has_pending_download_request(text):
+        local_tools = [
+            ("load_skill", {"name": "youtube-pending-downloads"}),
+            ("list_pending_download_videos", {}),
+        ]
     elif _agent_has_local_video_status_request(text):
         if any(word in lowered for word in ("失败", "异常", "报错")):
             local_tools = [("list_failed_jobs", {})]
@@ -590,7 +628,7 @@ def _agent_intent_route(message, page_context=None):
         elif "已下载" in lowered or "下载了" in lowered:
             local_tools = [("list_videos_by_status", {"status": "downloaded"})]
         else:
-            local_tools = [("list_videos_by_status", {"status": "initial"})]
+            local_tools = [("list_videos_by_status", {"status": "downloaded"})]
     if local_tools:
         return {
             "version": AGENT_INTENT_VERSION,
@@ -608,7 +646,10 @@ def _agent_intent_route(message, page_context=None):
     if youtube_url or _agent_search_request(text):
         search_request = _agent_search_request(text) or {}
         tools = [("inspect_youtube_url", {"url": youtube_url})] if youtube_url else (
-            [("search_youtube_candidates", search_request)] if search_request.get("query") else []
+            [
+                ("load_skill", {"name": "youtube-video-search"}),
+                ("search_youtube_candidates", search_request),
+            ] if search_request.get("query") else []
         )
         if not tools:
             return {
@@ -708,18 +749,26 @@ def _select_agent_tools(message):
     text = str(message or "").lower()
     tools = []
     youtube_url = _agent_youtube_url(message)
-    if youtube_url:
+    if _agent_has_pending_download_request(message):
+        tools.extend([
+            ("load_skill", {"name": "youtube-pending-downloads"}),
+            ("list_pending_download_videos", {}),
+        ])
+    elif youtube_url:
         tools.append(("inspect_youtube_url", {"url": youtube_url}))
     else:
         search_request = _agent_search_request(message)
         if search_request and search_request.get("query"):
-            tools.append(("search_youtube_candidates", search_request))
+            tools.extend([
+                ("load_skill", {"name": "youtube-video-search"}),
+                ("search_youtube_candidates", search_request),
+            ])
     if any(word in text for word in ["工作流设置", "处理设置", "字幕设置"]):
         tools.append(("get_workflow_settings", {}))
     if any(word in text for word in ["素材库", "素材"]):
         tools.append(("list_material_records", {}))
     if any(word in text for word in ["待处理", "初始", "还没处理"]):
-        tools.append(("list_videos_by_status", {"status": "initial"}))
+        tools.append(("list_videos_by_status", {"status": "downloaded"}))
     if "已下载" in text or "下载了" in text:
         tools.append(("list_videos_by_status", {"status": "downloaded"}))
     if any(word in text for word in ["已处理", "处理后", "未发布"]):
@@ -769,6 +818,8 @@ def _run_agent_tool_raw(name, args, session_id=""):
         return agent_list_material_records(args.get("keyword") or "", args.get("limit"))
     if name == "list_videos_by_status":
         return list_videos_by_status(args.get("status"), args.get("limit"))
+    if name == "list_pending_download_videos":
+        return list_pending_download_videos(args.get("limit"))
     if name == "get_video_detail":
         return get_video_detail(args.get("query") or "")
     if name == "get_selected_video_leads":
@@ -794,6 +845,7 @@ def _run_agent_tool_raw(name, args, session_id=""):
         result = search_youtube_candidates(
             search_query, args.get("limit"), args.get("publishedAfter"), args.get("minViews"),
             args.get("maxViews"), args.get("minDurationSeconds"), args.get("maxDurationSeconds"),
+            args.get("publishedBefore"),
         )
         result["query"] = original_query
         result["searchQuery"] = search_query
@@ -1009,6 +1061,24 @@ def _run_react_loop(message, context, session_id=""):
             tool_results.append(item)
             observations.append(item)
             continue
+        if tool_name in _PENDING_DOWNLOAD_TOOL_NAMES and not _agent_skill_loaded(observations, "youtube-pending-downloads"):
+            item = {
+                "tool": tool_name,
+                "args": args,
+                "error": "调用待下载视频查询工具前必须先 load_skill(name='youtube-pending-downloads')。",
+            }
+            tool_results.append(item)
+            observations.append(item)
+            continue
+        if tool_name in _YOUTUBE_SEARCH_TOOL_NAMES and not _agent_skill_loaded(observations, "youtube-video-search"):
+            item = {
+                "tool": tool_name,
+                "args": args,
+                "error": "调用 YouTube 关键词检索工具前必须先 load_skill(name='youtube-video-search')。",
+            }
+            tool_results.append(item)
+            observations.append(item)
+            continue
         try:
             result = _run_agent_tool(tool_name, args, session_id=session_id)
             item = {"tool": tool_name, "args": args, "result": result}
@@ -1038,7 +1108,7 @@ def _agent_fallback_answer(message, tool_results):
         elif name == "list_material_records":
             materials = result.get("items") or []
             lines.append(f"素材库共 {result.get('total', len(materials))} 条，当前展示 {len(materials)} 条。")
-        elif name == "list_videos_by_status":
+        elif name in {"list_videos_by_status", "list_pending_download_videos"}:
             has_local_video_status_list = True
             videos = result.get("items") or []
             title_list = "；".join((video.get("title") or video.get("id") or "未命名") for video in videos[:5])
@@ -1118,9 +1188,14 @@ def _agent_compact_candidate(item):
         duration_seconds = float(item.get("durationSeconds") or 0)
     except (TypeError, ValueError):
         duration_seconds = 0
+    title = str(item.get("title") or "")
+    translated_title = str(item.get("translatedTitle") or item.get("chineseTitle") or "").strip()
     return {
         "id": str(item.get("id") or ""),
-        "title": str(item.get("title") or ""),
+        "title": title,
+        "originalTitle": title,
+        "translatedTitle": translated_title,
+        "titleTranslationStatus": str(item.get("titleTranslationStatus") or ("native" if translated_title == title and title else "pending")),
         "channel": str(item.get("channel") or ""),
         "duration": str(item.get("duration") or ""),
         "publishedAt": str(item.get("publishedAt") or ""),
@@ -1129,7 +1204,40 @@ def _agent_compact_candidate(item):
         "subscribers": str(item.get("subscribers") or ""),
         "durationSeconds": duration_seconds,
         "viewCount": int(item.get("viewCount") or 0),
+        "groupId": item.get("groupId"),
+        "groupName": str(item.get("groupName") or ""),
     }
+
+
+def _agent_resolve_import_group(name, groups=None):
+    value = str(name or "").strip().casefold()
+    if not value:
+        return None, ""
+    groups = list(groups if groups is not None else _agent_youtube_groups())
+    exact = [item for item in groups if str(item.get("name") or "").strip().casefold() == value]
+    matches = exact or [item for item in groups if str(item.get("name") or "").strip().casefold().startswith(value)]
+    if len(matches) != 1:
+        return None, ""
+    item = matches[0]
+    return int(item.get("id") or 0), str(item.get("name") or "")
+
+
+def _agent_translate_import_title(title):
+    title = str(title or "").strip()
+    if not title:
+        return "", "empty"
+    if _re.search(r"[\u4e00-\u9fff]", title):
+        return title, "native"
+    translator = globals().get("_translate_segments")
+    if not callable(translator):
+        return "", "unavailable"
+    try:
+        translated = translator([{"text": title}], "zh-CN")
+        value = str((translated[0] if translated else {}).get("subtitle") or "").strip()
+        return (value, "translated") if value else ("", "failed")
+    except Exception as exc:
+        _logging.warning("Agent candidate title translation failed : error_type = %s", type(exc).__name__)
+        return "", "failed"
 
 
 def _agent_group_intent(message, page_context=None):
@@ -1139,7 +1247,7 @@ def _agent_group_intent(message, page_context=None):
     if not any(word in lowered for word in ("分组", "归类", "分类", "group")):
         return ("id", context_group_id) if context_group_id not in (None, "") else ("default", "")
     match = _re.search(
-        r"(?:导入|放入|归类|分类)\s*(?:到|至)?\s*([^，,。；;!?！\n]+?)\s*(?:视频)?分组",
+        r"(?:导入|放入|放进|加入|加到|添加到|存入|归类|分类)\s*(?:到|至)?\s*([^，,。；;!?！\n]+?)\s*(?:的\s*)?(?:视频)?分组",
         text,
         _re.I,
     )
@@ -1152,10 +1260,37 @@ def _agent_group_intent(message, page_context=None):
             _re.I,
         )
         name = str(match.group(1) or "").strip() if match else ""
-    name = _re.sub(r"(?:视频)?分组(?:中|里)?$", "", name).strip(" ：:，,。.!！？")
+    name = _re.sub(r"(?:视频)?分组(?:中|里)?$", "", name).strip(" ：:，,。.!！？\"'“”‘’")
     if name and name.lower() not in {"中", "里", "其他", "other"}:
         return "name", name
     return "ambiguous", ""
+
+
+def _agent_group_creation_intent(message):
+    text = str(message or "").strip()
+    match = _re.search(
+        r"(?:创建|新建|建立|新增|添加)\s*(?:一个|一個)?\s*(?:新的?)?\s*(?:视频)?分组\s*(?:(?:叫做?|名为|名称为)\s*)?[：:]?\s*[\"'“”‘’]?([^，,。；;!?！\n\"'“”‘’]+)[\"'“”‘’]?",
+        text,
+        _re.I,
+    )
+    if not match:
+        return ""
+    return str(match.group(1) or "").strip()
+
+
+def _agent_similar_group(name, groups):
+    value = str(name or "").strip().casefold()
+    if len(value) < 2:
+        return None
+    for item in groups:
+        candidate = str(item.get("name") or "").strip()
+        lowered = candidate.casefold()
+        if value in lowered or lowered in value:
+            return item
+        common = {char for char in value if char.strip()} & {char for char in lowered if char.strip()}
+        if len(common) >= 2:
+            return item
+    return None
 
 
 def _agent_youtube_groups():
@@ -1217,6 +1352,123 @@ def _agent_create_group_approval(session_id, message, groups, reason=""):
     return _agent_public_approval_request(request)
 
 
+def _agent_create_combined_import_approval(session_id, message, tool_results, group_name, group_id=None, reuse=False):
+    items = []
+    for entry in tool_results or []:
+        result = entry.get("result") or {}
+        item = result.get("item") if entry.get("tool") == "inspect_youtube_url" else None
+        if item:
+            items.append(_agent_compact_candidate(item))
+    if not items:
+        return None
+    request_id = _secrets.token_urlsafe(24)
+    action = f"复用已有分组“{group_name}”" if reuse else f"创建新分组“{group_name}”"
+    video_details = "\n".join(
+        f"- {item.get('title') or 'YouTube 视频'}\n  {item.get('url') or '-'}"
+        for item in items
+    )
+    request = {
+        "requestId": request_id,
+        "sessionId": session_id,
+        "type": "youtube_import_combined",
+        "question": "请确认分组与 YouTube 线索导入",
+        "plan": f"确认后将{action}，并把以下 YouTube 视频线索导入该分组：\n{video_details}\n只导入线索，不会下载、处理或发布。",
+        "options": [
+            {"id": "approve_execute", "label": "确认并导入", "description": "执行分组创建或复用，并写入 YouTube 线索。"},
+            {"id": "reject", "label": "取消", "description": "不创建分组，也不导入线索。"},
+        ],
+        "status": "pending",
+        "reason": "请核对视频和目标分组后确认。",
+        "originalMessage": str(message or ""),
+        "groupName": group_name,
+        "groupId": group_id,
+        "reuseGroup": bool(reuse),
+        "items": items,
+        "createdAt": _time.time(),
+        "expiresAt": _time.time() + _AGENT_APPROVAL_TTL_SECONDS,
+    }
+    updater = globals().get("update_agent_session_context")
+    if callable(updater):
+        updater(session_id, {"pendingApproval": request})
+    backend_logger.info(
+        "Agent approval requested : request_id = %s | type = youtube_import_combined | item_count = %s",
+        request_id,
+        len(items),
+    )
+    return _agent_public_approval_request(request)
+
+
+def _agent_create_group_clarification(session_id, message, requested_name, match):
+    request_id = _secrets.token_urlsafe(24)
+    matched_name = str(match.get("name") or "")
+    request = {
+        "requestId": request_id,
+        "sessionId": session_id,
+        "type": "youtube_group_clarification",
+        "question": f"你提到的“{requested_name}”是否指已有的“{matched_name}”分组？",
+        "plan": "确认后我会把 YouTube URL 导入该已有分组；如果不是，请输入要创建的新分组名称。",
+        "options": [
+            {"id": "use_similar", "value": int(match.get("id") or 0), "label": f"是，使用“{matched_name}”", "description": "复用已有分组，不创建重复分组。"},
+            {"id": "create_other", "label": "不是，创建其他分组", "description": "输入新的分组名称。", "requiresInput": True},
+        ],
+        "status": "pending",
+        "reason": "检测到名称相近的已有分组。",
+        "originalMessage": str(message or ""),
+        "requestedGroupName": requested_name,
+        "createdAt": _time.time(),
+        "expiresAt": _time.time() + _AGENT_APPROVAL_TTL_SECONDS,
+    }
+    updater = globals().get("update_agent_session_context")
+    if callable(updater):
+        updater(session_id, {"pendingApproval": request})
+    backend_logger.info(
+        "Agent approval requested : request_id = %s | type = youtube_group_clarification | group_name = %s",
+        request_id,
+        requested_name,
+    )
+    return _agent_public_approval_request(request)
+
+
+def _agent_combined_import_result(request):
+    owner_id = _agent_current_user_id()
+    group_id = request.get("groupId")
+    group_name = str(request.get("groupName") or "").strip()
+    if group_id in (None, ""):
+        existing = next((item for item in _agent_youtube_groups() if str(item.get("name") or "").casefold() == group_name.casefold()), None)
+        if existing:
+            group_id, group_name = int(existing.get("id") or 0), str(existing.get("name") or group_name)
+        else:
+            try:
+                created = create_youtube_video_group(group_name, owner_id)
+                group_id, group_name = int(created["id"]), str(created.get("name") or group_name)
+            except ValueError as exc:
+                if "已存在" not in str(exc):
+                    raise
+                existing = next((item for item in _agent_youtube_groups() if str(item.get("name") or "").casefold() == group_name.casefold()), None)
+                if not existing:
+                    raise
+                group_id, group_name = int(existing.get("id") or 0), str(existing.get("name") or group_name)
+    created = []
+    duplicate = []
+    failed = []
+    for item in request.get("items") or []:
+        try:
+            saved = save_one_youtube_video(item, "Agent URL 导入", owner_id, group_id=group_id)
+            (created if saved.get("decision") == "created" else duplicate).append(saved.get("item") or item)
+        except Exception as exc:
+            _logging.exception("Agent 合并导入失败 : video_id = %s | error_type = unexpected", item.get("id") or "-")
+            failed.append({"id": item.get("id") or "", "message": sanitize_agent_output(str(exc))[:200]})
+    return {
+        "groupId": group_id,
+        "groupName": group_name,
+        "createdCount": len(created),
+        "duplicateCount": len(duplicate),
+        "failedCount": len(failed),
+        "message": f"已将 {len(created)} 个 YouTube 线索导入分组“{group_name}”，重复 {len(duplicate)} 个。",
+        "failed": failed,
+    }
+
+
 def _agent_create_task_approval(session_id, message):
     request_id = _secrets.token_urlsafe(24)
     now = _time.time()
@@ -1262,6 +1514,36 @@ def _agent_prepare_import_group(session_id, message, page_context):
         page_context["youtubeImportGroupId"] = resolved_id
         page_context["youtubeImportGroupName"] = resolved_name
         return None, resolved_id, resolved_name
+    if (
+        isinstance(saved_request, dict)
+        and saved_request.get("type") == "youtube_group_clarification"
+        and saved_request.get("status") == "resolved"
+        and saved_request.get("originalMessage") == str(message or "")
+    ):
+        resolved_id = saved_request.get("resolvedValue")
+        if saved_request.get("choice") == "use_similar" and resolved_id not in (None, ""):
+            resolved_name = next(
+                (str(item.get("name") or "") for item in _agent_youtube_groups() if int(item.get("id") or 0) == int(resolved_id)),
+                "",
+            )
+            page_context["youtubeImportGroupId"] = resolved_id
+            page_context["youtubeImportGroupName"] = resolved_name
+            page_context["youtubeImportCombined"] = True
+            return None, resolved_id, resolved_name
+        if saved_request.get("reuseExisting") and resolved_id not in (None, ""):
+            resolved_name = next(
+                (str(item.get("name") or "") for item in _agent_youtube_groups() if int(item.get("id") or 0) == int(resolved_id)),
+                "",
+            )
+            page_context["youtubeImportGroupId"] = resolved_id
+            page_context["youtubeImportGroupName"] = resolved_name
+            page_context["youtubeImportCombined"] = True
+            return None, resolved_id, resolved_name
+        requested_name = str(saved_request.get("inputValue") or "").strip()
+        if requested_name:
+            page_context["youtubeImportGroupCreateName"] = requested_name
+            page_context["youtubeImportCombined"] = True
+            return None, None, requested_name
     intent, value = _agent_group_intent(message, page_context)
     groups = _agent_youtube_groups() if intent in {"name", "ambiguous", "id"} else []
     if intent == "default":
@@ -1277,13 +1559,27 @@ def _agent_prepare_import_group(session_id, message, page_context):
         return None, group_id, match.get("name") or ""
     if intent == "ambiguous":
         return _agent_create_group_approval(session_id, message, groups), None, ""
-    match = next(
-        (item for item in groups if str(item.get("name") or "").strip().casefold() == str(value).casefold()),
-        None,
-    )
-    if not match:
-        return _agent_create_group_approval(session_id, message, groups, "未找到同名已有分组。"), None, ""
-    return None, int(match.get("id") or 0), match.get("name") or ""
+    creation_name = _agent_group_creation_intent(message)
+    if creation_name:
+        exact_id, exact_name = _agent_resolve_import_group(creation_name, groups)
+        if exact_id:
+            page_context["youtubeImportGroupId"] = exact_id
+            page_context["youtubeImportGroupName"] = exact_name
+            page_context["youtubeImportGroupReuse"] = True
+            page_context["youtubeImportCombined"] = True
+            return None, exact_id, exact_name
+        similar = _agent_similar_group(creation_name, groups)
+        if similar:
+            return _agent_create_group_clarification(session_id, message, creation_name, similar), None, ""
+        page_context["youtubeImportGroupCreateName"] = creation_name
+        return None, None, creation_name
+    group_id, group_name = _agent_resolve_import_group(value, groups)
+    if not group_id:
+        similar = _agent_similar_group(value, groups)
+        if similar:
+            return _agent_create_group_clarification(session_id, message, value, similar), None, ""
+        return _agent_create_group_approval(session_id, message, groups, "未找到唯一已有分组。"), None, ""
+    return None, group_id, group_name
 
 
 def _agent_import_approval(session_id, message, page_context, tool_results):
@@ -1297,6 +1593,32 @@ def _agent_import_approval(session_id, message, page_context, tool_results):
     session = get_agent_session(session_id) if session_id and callable(globals().get("get_agent_session")) else None
     saved_context = (session or {}).get("context") if isinstance(session, dict) else {}
     saved_request = saved_context.get("pendingApproval") if isinstance(saved_context, dict) else None
+    if isinstance(saved_request, dict) and saved_request.get("status") == "pending" and saved_request.get("type") in {"youtube_import_combined", "youtube_group_clarification"}:
+        return _agent_public_approval_request(saved_request)
+    if isinstance(saved_request, dict) and saved_request.get("type") == "youtube_import_combined" and saved_request.get("status") == "resolved":
+        if saved_request.get("choice") != "approve_execute":
+            updater = globals().get("update_agent_session_context")
+            if callable(updater):
+                updater(session_id, {"pendingApproval": {**saved_request, "status": "cancelled"}})
+            page_context["youtubeImportCombinedCompleted"] = True
+            page_context["youtubeImportCombinedResult"] = {"message": "已取消分组创建和 YouTube 线索导入。"}
+            return None
+        result = _agent_combined_import_result(saved_request)
+        updater = globals().get("update_agent_session_context")
+        if callable(updater):
+            updater(session_id, {"pendingApproval": {**saved_request, "status": "completed", "result": result}})
+        page_context["youtubeImportCombinedResult"] = result
+        page_context["youtubeImportGroupId"] = result.get("groupId")
+        page_context["youtubeImportGroupName"] = result.get("groupName") or ""
+        page_context["youtubeImportCombinedCompleted"] = True
+        return None
+    if isinstance(saved_request, dict) and saved_request.get("type") == "youtube_import_combined" and saved_request.get("status") == "completed":
+        result = saved_request.get("result") or {}
+        page_context["youtubeImportCombinedResult"] = result
+        page_context["youtubeImportGroupId"] = result.get("groupId")
+        page_context["youtubeImportGroupName"] = result.get("groupName") or ""
+        page_context["youtubeImportCombinedCompleted"] = True
+        return None
     if isinstance(saved_request, dict) and saved_request.get("type") == "task_meaning":
         if saved_request.get("status") == "pending":
             return _agent_public_approval_request(saved_request)
@@ -1308,6 +1630,16 @@ def _agent_import_approval(session_id, message, page_context, tool_results):
     if group_id not in (None, ""):
         page_context["youtubeImportGroupId"] = group_id
         page_context["youtubeImportGroupName"] = group_name
+    create_name = str(page_context.get("youtubeImportGroupCreateName") or "").strip()
+    if create_name or page_context.get("youtubeImportCombined"):
+        return _agent_create_combined_import_approval(
+            session_id,
+            message,
+            tool_results,
+            create_name or group_name,
+            group_id=group_id,
+            reuse=bool(group_id and not create_name),
+        )
     lowered = str(message or "").lower()
     if any(word in lowered for word in ("计划模式", "审批对话框", "确认方案", "exitplanmode")):
         return _agent_create_task_approval(session_id, message)
@@ -1333,17 +1665,29 @@ def _agent_resolve_approval_request(request_id, session_id, choice, input_value=
         if option.get("requiresInput"):
             resolved_value = str(input_value or "").strip()
             if not resolved_value:
-                raise ValueError("Other 选项需要输入已有分组名称")
-            groups = _agent_youtube_groups()
-            match = next((item for item in groups if str(item.get("name") or "").strip().casefold() == resolved_value.casefold()), None)
-            if not match:
-                raise ValueError("未找到同名已有分组，请重新输入")
-            resolved_value = int(match.get("id") or 0)
-        elif request.get("type") == "youtube_import_group":
+                raise ValueError("该选项需要输入分组名称")
+            if request.get("type") == "youtube_group_clarification" and choice == "create_other":
+                _normalize_youtube_group_name(resolved_value)
+                match = next(
+                    (item for item in _agent_youtube_groups()
+                     if str(item.get("name") or "").strip().casefold() == resolved_value.casefold()),
+                    None,
+                )
+                if match:
+                    resolved_value = int(match.get("id") or 0)
+            else:
+                groups = _agent_youtube_groups()
+                match = next((item for item in groups if str(item.get("name") or "").strip().casefold() == resolved_value.casefold()), None)
+                if not match:
+                    raise ValueError("未找到同名已有分组，请重新输入")
+                resolved_value = int(match.get("id") or 0)
+        elif request.get("type") in {"youtube_import_group", "youtube_group_clarification"}:
             resolved_value = int(option.get("value") or 0)
             if not any(int(item.get("id") or 0) == resolved_value for item in _agent_youtube_groups()):
                 raise ValueError("目标分组已不存在，请重新发起审批")
-        request = {**request, "status": "resolved", "choice": choice, "resolvedValue": resolved_value, "resolvedAt": _time.time()}
+        request = {**request, "status": "resolved", "choice": choice, "resolvedValue": resolved_value, "inputValue": input_value if option.get("requiresInput") else "", "resolvedAt": _time.time()}
+        if request.get("type") == "youtube_group_clarification" and choice == "create_other" and isinstance(resolved_value, int):
+            request["reuseExisting"] = True
         updater = globals().get("update_agent_session_context")
         if callable(updater):
             updater(session_id, {"pendingApproval": request})
@@ -1359,7 +1703,7 @@ def _agent_resolve_approval_request(request_id, session_id, choice, input_value=
         "choice": choice,
         "value": resolved_value,
         "resumeMessage": input_value if choice == "refine_plan" else request.get("originalMessage") or "继续执行刚才的任务",
-        "shouldResume": choice in {"approve_execute", "approve_step", "refine_plan"},
+        "shouldResume": choice in {"approve_execute", "approve_step", "refine_plan", "use_similar", "create_other"},
     }
 
 
@@ -1368,6 +1712,55 @@ def _cleanup_agent_import_proposals(now=None):
     expired = [key for key, proposal in _AGENT_IMPORT_PROPOSALS.items() if float(proposal.get("expiresAt") or 0) <= now]
     for key in expired:
         _AGENT_IMPORT_PROPOSALS.pop(key, None)
+
+
+def _restore_agent_import_proposal(proposal_id, session_id):
+    loader = globals().get("get_agent_proposal_state")
+    proposal = loader(session_id, "importProposal", proposal_id) if callable(loader) else None
+    if not isinstance(proposal, dict) or proposal.get("status") != "pending":
+        return None
+    try:
+        if float(proposal.get("expiresAt") or 0) <= _time.time():
+            return None
+    except (TypeError, ValueError):
+        return None
+    return {
+        **proposal,
+        "proposalId": proposal_id,
+        "sessionId": session_id,
+        "ownerUserId": proposal.get("ownerUserId"),
+        "_persisted": bool(proposal.get("ownerUserId")),
+    }
+
+
+def _agent_claim_proposal(proposals, lock, proposal_id, session_id, proposal_key):
+    """Claim one pending proposal before any external side effect is submitted."""
+    owner_user_id = _agent_current_user_id()
+    with lock:
+        proposal = proposals.get(proposal_id)
+        if not proposal or proposal.get("sessionId") != session_id:
+            return None
+        if proposal.get("status") not in (None, "", "pending"):
+            return None
+        if proposal.get("ownerUserId") not in (None, owner_user_id):
+            return None
+        claimer = globals().get("claim_agent_proposal_state")
+        if (proposal.get("ownerUserId") is not None or proposal.get("_persisted")) and callable(claimer):
+            # Persisted proposals must be claimed successfully before any side effect.
+            if not claimer(session_id, proposal_id, proposal_key):
+                return None
+        proposal["status"] = "executing"
+        return dict(proposal)
+
+
+def _agent_release_proposal(proposals, lock, proposal_id, session_id, proposal_key):
+    updater = globals().get("update_agent_proposal_state")
+    if callable(updater):
+        updater(session_id, proposal_id, proposal_key, "pending")
+    with lock:
+        proposal = proposals.get(proposal_id)
+        if proposal and proposal.get("sessionId") == session_id:
+            proposal["status"] = "pending"
 
 
 def _create_agent_import_proposal(session_id, tool_results, page_context, message=""):
@@ -1389,6 +1782,10 @@ def _create_agent_import_proposal(session_id, tool_results, page_context, messag
     seen = set()
     for item in candidates:
         candidate = _agent_compact_candidate(item)
+        if not candidate["translatedTitle"]:
+            translated_title, translation_status = _agent_translate_import_title(candidate["title"])
+            candidate["translatedTitle"] = translated_title
+            candidate["titleTranslationStatus"] = translation_status
         key = candidate["id"] or candidate["url"]
         title_key = _re.sub(r"\s+", " ", candidate["title"].strip().lower())
         channel_key = _re.sub(r"\s+", " ", candidate["channel"].strip().lower())
@@ -1413,6 +1810,9 @@ def _create_agent_import_proposal(session_id, tool_results, page_context, messag
             (str(item.get("name") or "") for item in _agent_youtube_groups() if int(item.get("id") or 0) == group_id),
             "",
         )
+    for candidate in compacted:
+        candidate["groupId"] = group_id
+        candidate["groupName"] = group_name
     now = _time.time()
     proposal_id = _secrets.token_urlsafe(24)
     requested_action = _agent_requested_import_action(message)
@@ -1421,6 +1821,7 @@ def _create_agent_import_proposal(session_id, tool_results, page_context, messag
     proposal = {
         "proposalId": proposal_id,
         "sessionId": session_id,
+        "ownerUserId": _agent_current_user_id(),
         "query": query or "Agent 检索",
         "source": source,
         "groupId": group_id,
@@ -1448,14 +1849,18 @@ def _create_agent_import_proposal(session_id, tool_results, page_context, messag
     return {key: value for key, value in proposal.items() if key != "sessionId"}
 
 
-def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, targets=None, scheduled_at=""):
+def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, targets=None, scheduled_at="", group_assignments=None):
     proposal_id = str(proposal_id or "").strip()
     session_id = str(session_id or "").strip()
     with _AGENT_IMPORT_PROPOSALS_LOCK:
         _cleanup_agent_import_proposals()
         proposal = _AGENT_IMPORT_PROPOSALS.get(proposal_id)
+        if not proposal:
+            proposal = _restore_agent_import_proposal(proposal_id, session_id)
+            if proposal:
+                _AGENT_IMPORT_PROPOSALS[proposal_id] = proposal
         if not proposal or proposal.get("sessionId") != session_id:
-            raise ValueError("该导入确认已失效，请重新让 Agent 检索")
+            raise ValueError("导入确认已超过 30 分钟有效期，候选视频尚未导入。请重新发送原链接或重新检索，以生成新的确认卡片。")
     if selected_ids is None:
         raise ValueError("请重新选择要导入的候选视频")
     requested = {str(item).strip() for item in selected_ids if str(item).strip()}
@@ -1467,6 +1872,32 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
     is_publish_workflow = requested_action in {"workflow_publish", "workflow_publish_scheduled"}
     resolved_targets = _agent_execution_targets(targets) if is_publish_workflow else []
     schedule = _agent_valid_scheduled_at(scheduled_at, required=requested_action == "workflow_publish_scheduled")
+    groups = (
+        {int(item.get("id") or 0): item for item in _agent_youtube_groups() if item.get("id")}
+        if group_assignments is not None else {}
+    )
+    assignment_map = {}
+    for assignment in group_assignments or []:
+        if not isinstance(assignment, dict):
+            raise ValueError("分组映射格式不正确")
+        candidate_id = str(assignment.get("candidateId") or "").strip()
+        if candidate_id not in requested:
+            raise ValueError("分组映射包含未选择的候选视频")
+        if candidate_id in assignment_map:
+            raise ValueError("分组映射包含重复候选视频")
+        try:
+            group_id = int(assignment.get("groupId")) if assignment.get("groupId") not in (None, "") else None
+        except (TypeError, ValueError) as exc:
+            raise ValueError("目标分组无效") from exc
+        if group_id is not None and group_id not in groups:
+            raise ValueError("目标分组不存在或无权访问")
+        assignment_map[candidate_id] = group_id
+    proposal = _agent_claim_proposal(
+        _AGENT_IMPORT_PROPOSALS, _AGENT_IMPORT_PROPOSALS_LOCK,
+        proposal_id, session_id, "importProposal",
+    )
+    if not proposal:
+        raise ValueError("该导入确认已处理或不属于当前用户，请重新生成确认卡片。")
     created = []
     duplicate = []
     failed = []
@@ -1478,7 +1909,7 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
                 item,
                 proposal.get("query") or "Agent 检索",
                 _agent_current_user_id(),
-                group_id=proposal.get("groupId"),
+                group_id=assignment_map.get(item.get("id"), proposal.get("groupId")),
             )
             target = created if saved.get("decision") == "created" else duplicate
             saved_item = saved.get("item") or item
@@ -1538,16 +1969,23 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
         "workflowJobs": workflow_jobs,
         "workflowJobCount": len(workflow_jobs),
     }
+    proposal_status = "partial" if failed else "confirmed"
     update_agent_proposal_state(
         session_id,
         proposal_id,
         "importProposal",
-        "confirmed",
+        proposal_status,
         selected_ids=[item.get("id") for item in selected],
         selected_account_ids=[target.get("accountId") for target in resolved_targets],
         scheduled_at=schedule,
         result_message=f"已导入 {len(created)} 个线索，重复 {len(duplicate)} 个。",
         workflow_jobs=[*download_jobs, *workflow_jobs],
+        proposal_updates={
+            "groupAssignments": [
+                {"candidateId": item.get("id"), "groupId": assignment_map.get(item.get("id"), proposal.get("groupId"))}
+                for item in selected
+            ]
+        },
     )
     with _AGENT_IMPORT_PROPOSALS_LOCK:
         _AGENT_IMPORT_PROPOSALS.pop(proposal_id, None)
@@ -1786,6 +2224,7 @@ def _create_agent_execution_proposal(session_id, message, page_context):
     proposal = {
         "proposalId": proposal_id,
         "sessionId": session_id,
+        "ownerUserId": _agent_current_user_id(),
         "action": action,
         "actionLabel": action_label,
         "videoId": video.get("id") or "",
@@ -2153,17 +2592,37 @@ def confirm_agent_execution_proposal(proposal_id, session_id, targets=None, sche
     _agent_assert_not_published_platform(videos, resolved_targets)
     normalized_schedule = _agent_valid_scheduled_at(scheduled_at, required=True) if action == "publish_scheduled" else ""
     prepared = _agent_execution_prepare_videos(action, videos, resolved_targets, normalized_schedule)
-    submitted = [
-        _agent_execution_submit_one(
-            action,
-            video,
-            resolved_targets,
-            normalized_schedule,
-            prepared[index],
-            normalized_processing_options,
-        )
-        for index, video in enumerate(videos)
-    ]
+    proposal = _agent_claim_proposal(
+        _AGENT_EXECUTION_PROPOSALS, _AGENT_EXECUTION_PROPOSALS_LOCK,
+        proposal_id, session_id, "executionProposal",
+    )
+    if not proposal:
+        raise ValueError("该执行确认已处理或不属于当前用户，请重新让 Agent 生成提案")
+    submitted = []
+    try:
+        for index, video in enumerate(videos):
+            submitted.append(_agent_execution_submit_one(
+                action, video, resolved_targets, normalized_schedule,
+                prepared[index], normalized_processing_options,
+            ))
+    except Exception:
+        if submitted:
+            update_agent_proposal_state(
+                session_id, proposal_id, "executionProposal", "partial",
+                selected_ids=[item.get("videoId") for item in submitted if item.get("videoId")],
+                selected_account_ids=[target.get("accountId") for target in resolved_targets],
+                scheduled_at=normalized_schedule,
+                result_message=f"已创建 {len(submitted)} 个任务，后续视频提交失败。",
+                workflow_jobs=[item.get("job") for item in submitted if isinstance(item.get("job"), dict)],
+            )
+            with _AGENT_EXECUTION_PROPOSALS_LOCK:
+                _AGENT_EXECUTION_PROPOSALS.pop(proposal_id, None)
+        else:
+            _agent_release_proposal(
+                _AGENT_EXECUTION_PROPOSALS, _AGENT_EXECUTION_PROPOSALS_LOCK,
+                proposal_id, session_id, "executionProposal",
+            )
+        raise
     labels = {
         "download": "下载任务已创建",
         "process": "处理任务已创建",
@@ -2228,6 +2687,7 @@ def _agent_result_cards(tool_results, session_id=""):
     actions = []
     status_route = {
         "initial": "initial",
+        "notDownloaded": "initial",
         "downloaded": "downloaded",
         "processed": "processed",
         "published": "published",
@@ -2238,8 +2698,8 @@ def _agent_result_cards(tool_results, session_id=""):
     for item in tool_results:
         name = item.get("tool")
         result = item.get("result") or {}
-        if name == "list_videos_by_status":
-            status = result.get("status") or "initial"
+        if name in {"list_videos_by_status", "list_pending_download_videos"}:
+            status = result.get("status") or ("notDownloaded" if name == "list_pending_download_videos" else "initial")
             label = result.get("label") or "视频"
             cards.append(create_agent_video_status_card(session_id, status, label))
             if status in status_route:
@@ -2461,13 +2921,16 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
     answer = answer.strip() or "我暂时没有查到结果。"
     cards, actions = _agent_result_cards(tool_results, session_id)
     approval_request = _agent_import_approval(session_id, message, page_context, tool_results)
-    import_proposal = None if approval_request else _create_agent_import_proposal(session_id, tool_results, page_context, message)
+    import_proposal = None if approval_request or page_context.get("youtubeImportCombinedCompleted") else _create_agent_import_proposal(session_id, tool_results, page_context, message)
     if approval_request:
-        answer = (
-            "请先在审批对话框中选择目标分组，确认后我再生成导入提案。"
-            if approval_request.get("type") == "youtube_import_group"
-            else "请先在审批对话框中确认任务含义，确认后我再继续。"
+        approval_type = approval_request.get("type")
+        answer = "请先在审批对话框中确认分组与 YouTube 线索导入。" if approval_type == "youtube_import_combined" else (
+            "请先确认你指的是哪个已有分组。" if approval_type == "youtube_group_clarification" else (
+                "请先在审批对话框中选择目标分组，确认后我再生成导入提案。" if approval_type == "youtube_import_group" else "请先在审批对话框中确认任务含义，确认后我再继续。"
+            )
         )
+    elif page_context.get("youtubeImportCombinedResult"):
+        answer = page_context["youtubeImportCombinedResult"].get("message") or "YouTube 线索导入完成。"
     execution_proposal = _create_agent_execution_proposal(session_id, message, page_context) if not import_proposal and not copywriting_proposal else None
     actions = (state.get("safety_decision") or {}).get("actions") or actions
     task_plan = build_agent_task_plan(
@@ -2862,13 +3325,16 @@ def _run_agent_chat_locked(message, session_id="", context=None):
         "summaryThroughId": session_memory.get("summaryThroughId", 0),
     }, "durableMemoryIds": (session_memory.get("durableMemory") or {}).get("selectedIds", []), "contextSnapshot": session_memory, "toolContext": tool_context}
     approval_request = _agent_import_approval(session_id, message, page_context, tool_results)
-    import_proposal = None if approval_request else _create_agent_import_proposal(session_id, tool_results, page_context, message)
+    import_proposal = None if approval_request or page_context.get("youtubeImportCombinedCompleted") else _create_agent_import_proposal(session_id, tool_results, page_context, message)
     if approval_request:
-        answer = (
-            "请先在审批对话框中选择目标分组，确认后我再生成导入提案。"
-            if approval_request.get("type") == "youtube_import_group"
-            else "请先在审批对话框中确认任务含义，确认后我再继续。"
+        approval_type = approval_request.get("type")
+        answer = "请先在审批对话框中确认分组与 YouTube 线索导入。" if approval_type == "youtube_import_combined" else (
+            "请先确认你指的是哪个已有分组。" if approval_type == "youtube_group_clarification" else (
+                "请先在审批对话框中选择目标分组，确认后我再生成导入提案。" if approval_type == "youtube_import_group" else "请先在审批对话框中确认任务含义，确认后我再继续。"
+            )
         )
+    elif page_context.get("youtubeImportCombinedResult"):
+        answer = page_context["youtubeImportCombinedResult"].get("message") or "YouTube 线索导入完成。"
     copywriting_proposal = state.get("copywriting_proposal")
     execution_proposal = _create_agent_execution_proposal(session_id, message, page_context) if not import_proposal and not copywriting_proposal else None
     cards, card_actions = _agent_result_cards(tool_results, session_id)

@@ -33,6 +33,9 @@ const readSessionMeta = userId => {
 }
 
 const copyExecutionProcessingOptions = proposal => ({ ...(proposal?.processingOptions || {}) })
+const defaultImportGroupAssignments = proposal => Object.fromEntries(
+  (proposal?.items || []).map(item => [String(item.id), item.groupId ?? proposal?.groupId ?? null])
+)
 
 export function useAgentWorkspace({ route, router }) {
   const agentDrawerVisible = ref(false)
@@ -307,13 +310,17 @@ export function useAgentWorkspace({ route, router }) {
     candidateAnalysisPollers.set(key, window.setInterval(() => { void poll() }, 3000))
   }
 
-  const mapAgentHistoryMessage = message => {
+  const mapAgentHistoryMessage = (message, activeApproval = null) => {
     const importProposal = message.context?.importProposal || null
     const proposalConfirmed = importProposal?.status === 'confirmed'
     const executionProposal = message.context?.executionProposal || null
     const executionConfirmed = executionProposal?.status === 'confirmed'
     const candidateAnalysisProposal = message.context?.candidateAnalysisProposal || null
     const copywritingProposal = message.context?.copywritingProposal || null
+    const storedApproval = message.context?.approvalRequest || null
+    const approvalRequest = activeApproval
+      ? (activeApproval.status === 'pending' && storedApproval?.requestId === activeApproval.requestId ? storedApproval : null)
+      : storedApproval
     return {
       id: `history-${message.id}`,
       historyId: Number(message.id),
@@ -322,11 +329,12 @@ export function useAgentWorkspace({ route, router }) {
       context: message.context || {},
       cards: message.context?.cards || [],
       actions: message.context?.actions || [],
-      approvalRequest: message.context?.approvalRequest || null,
+      approvalRequest,
       approvalSubmitting: false,
       importProposal,
       selectedCandidateIds: proposalConfirmed ? (importProposal.selectedIds || []) : (importProposal?.items || []).map(item => item.id),
       selectedImportAccountIds: proposalConfirmed ? (importProposal.selectedAccountIds || []) : defaultImportAccountIds(importProposal),
+      importGroupAssignments: proposalConfirmed ? (importProposal.groupAssignments || defaultImportGroupAssignments(importProposal)) : defaultImportGroupAssignments(importProposal),
       importScheduledAt: importProposal?.scheduledAt || '',
       importProcessingOptions: { watermarkEnabled: Boolean(importProposal?.processingOptions?.watermarkEnabled), commentBurnEnabled: Boolean(importProposal?.processingOptions?.commentBurnEnabled) },
       imported: proposalConfirmed,
@@ -427,7 +435,8 @@ export function useAgentWorkspace({ route, router }) {
       agentCurrentSession.value = sessionResponse?.data || agentCurrentSession.value
       agentContextStats.value = sessionResponse?.data?.contextStats || null
       applyAgentVideoSelection(selectionResponse?.data)
-      agentMessages.value = (messagesResponse?.data?.items || []).map(mapAgentHistoryMessage)
+      const activeApproval = sessionResponse?.data?.context?.pendingApproval || null
+      agentMessages.value = (messagesResponse?.data?.items || []).map(message => mapAgentHistoryMessage(message, activeApproval))
       agentMessages.value.forEach(message => {
         watchAgentWorkflowTasks(message)
         watchCandidateAnalysisTasks(message)
@@ -458,8 +467,9 @@ export function useAgentWorkspace({ route, router }) {
       const response = await agentApi.getMessages(sessionId, AGENT_MESSAGE_PAGE_SIZE, beforeId)
       if (sessionId !== agentSessionId.value) return
       const existingIds = new Set(agentMessages.value.map(message => message.historyId).filter(Number.isFinite))
+      const activeApproval = agentCurrentSession.value?.context?.pendingApproval || null
       const olderMessages = (response?.data?.items || [])
-        .map(mapAgentHistoryMessage)
+        .map(message => mapAgentHistoryMessage(message, activeApproval))
         .filter(message => !existingIds.has(message.historyId))
       agentMessages.value = [...olderMessages, ...agentMessages.value]
       olderMessages.forEach(message => {
@@ -543,6 +553,7 @@ export function useAgentWorkspace({ route, router }) {
           responseMessage.importProposal = payload.importProposal || null
           responseMessage.selectedCandidateIds = (payload.importProposal?.items || []).map(item => item.id)
           responseMessage.selectedImportAccountIds = defaultImportAccountIds(payload.importProposal)
+          responseMessage.importGroupAssignments = defaultImportGroupAssignments(payload.importProposal)
           responseMessage.importScheduledAt = payload.importProposal?.scheduledAt || ''
           responseMessage.importProcessingOptions = { watermarkEnabled: Boolean(payload.importProposal?.processingOptions?.watermarkEnabled), commentBurnEnabled: Boolean(payload.importProposal?.processingOptions?.commentBurnEnabled) }
           responseMessage.candidateAnalysisProposal = payload.candidateAnalysisProposal || null
@@ -560,7 +571,15 @@ export function useAgentWorkspace({ route, router }) {
           responseMessage.copywritingProposal = payload.copywritingProposal || null
           responseMessage.taskPlan = payload.taskPlan || responseMessage.taskPlan || null
           saveAgentSessionId(payload.sessionId)
-          agentCurrentSession.value = { id: payload.sessionId, source: 'web' }
+          agentCurrentSession.value = {
+            ...(agentCurrentSession.value || {}),
+            id: payload.sessionId,
+            source: 'web',
+            context: {
+              ...(agentCurrentSession.value?.context || {}),
+              pendingApproval: payload.approvalRequest || null
+            }
+          }
           watchCandidateAnalysisTasks(responseMessage)
         }
         if (type === 'error') throw new Error(payload.message || 'Agent 暂时不可用')
@@ -755,6 +774,13 @@ export function useAgentWorkspace({ route, router }) {
       })
       const data = response?.data || {}
       message.approvalRequest = { ...request, status: 'resolved' }
+      agentCurrentSession.value = {
+        ...(agentCurrentSession.value || { id: agentSessionId.value, source: 'web' }),
+        context: {
+          ...(agentCurrentSession.value?.context || {}),
+          pendingApproval: { ...request, status: 'resolved' }
+        }
+      }
       if (data.shouldResume !== false) {
         await sendAgentMessage(data.resumeMessage || '继续执行刚才的任务', {
           approvalResolution: {
@@ -765,7 +791,21 @@ export function useAgentWorkspace({ route, router }) {
         })
       }
     } catch (error) {
-      ElMessage.error(error?.message || '审批处理失败')
+      const messageText = error?.response?.data?.msg || error?.message || ''
+      if (/审批请求已处理|审批请求已失效/.test(messageText)) {
+        message.approvalRequest = { ...request, status: 'resolved' }
+        agentCurrentSession.value = {
+          ...(agentCurrentSession.value || { id: agentSessionId.value, source: 'web' }),
+          context: {
+            ...(agentCurrentSession.value?.context || {}),
+            pendingApproval: { ...request, status: 'resolved' }
+          }
+        }
+        restoredSessionId = ''
+        await restoreAgentMessages()
+      } else {
+        ElMessage.error(messageText || '审批处理失败')
+      }
     } finally {
       message.approvalSubmitting = false
     }
@@ -826,6 +866,7 @@ export function useAgentWorkspace({ route, router }) {
       const response = await agentApi.confirmImportProposal(proposal.proposalId, {
         sessionId: agentSessionId.value,
         selectedIds,
+        groupAssignments: selectedIds.map(candidateId => ({ candidateId, groupId: message.importGroupAssignments?.[candidateId] ?? proposal.groupId ?? null })),
         targets,
         scheduledAt: message.importScheduledAt || '',
         processingOptions: proposal.requiresProcessingOptions ? message.importProcessingOptions : undefined
@@ -947,6 +988,13 @@ export function useAgentWorkspace({ route, router }) {
         watchAgentWorkflowTasks(message)
       }
       ElMessage.success(message.executionResult)
+      try {
+        await agentApi.updateVideoSelection([])
+        applyAgentVideoSelection()
+      } catch (error) {
+        console.warn('清空 Agent 视频选择失败 :', error)
+        ElMessage.warning('任务已创建，但视频选择未能同步清空，请稍后重试。')
+      }
     } catch (error) {
       if ((error?.message || '').includes('已失效')) proposal.status = 'expired'
       message.executionResult = error?.message || '执行提案失败'

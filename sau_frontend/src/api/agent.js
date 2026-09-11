@@ -61,7 +61,7 @@ export const agentApi = {
   },
 
   resolveApproval(requestId, data) {
-    return request.post(`/agents/approvals/${encodeURIComponent(requestId)}/resolve`, data)
+    return request.post(`/agents/approvals/${encodeURIComponent(requestId)}/resolve`, data, { silentError: true })
   },
 
   confirmExecutionProposal(proposalId, data) {

@@ -204,8 +204,54 @@ def test_local_video_status_query_does_not_search_youtube():
     assert backend._agent_search_request("有哪些待处理的视频？") is None
     assert backend._agent_rule_lead_intent("有哪些待处理的视频？") is True
     assert backend._select_agent_tools("有哪些待处理的视频？") == [
-        ("list_videos_by_status", {"status": "initial"}),
+        ("list_videos_by_status", {"status": "downloaded"}),
     ]
+
+
+def test_local_video_status_query_routes_pending_processing_consistently():
+    backend = _backend()
+    backend.AGENT_INTENT_ORCHESTRATION_ENABLED = True
+
+    expected = [("list_videos_by_status", {"status": "downloaded"})]
+
+    assert backend._select_agent_tools("待处理视频有哪些") == expected
+    assert backend._agent_intent_route("待处理视频有哪些")["tools"] == expected
+
+
+def test_agent_video_status_card_uses_active_storage_scope(monkeypatch):
+    backend = _backend()
+    calls = []
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            calls.append((sql, params))
+            return self
+
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def cursor(self):
+            return Cursor()
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(backend, "init_youtube_video_table", lambda: None)
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "_reconcile_youtube_statuses_with_material_records", lambda *_args: None)
+    monkeypatch.setattr(backend, "_db_connect", lambda **_kwargs: Connection())
+
+    backend._agent_video_card_status_items("downloaded")
+
+    select_sql = next(sql for sql, _params in calls if "SELECT videos.*" in sql)
+    assert "local_files_state != 'purged'" in select_sql
 
 
 def test_intent_routes_local_queries_without_external_discovery():
@@ -241,7 +287,10 @@ def test_intent_route_exposes_versioned_result_and_safe_write_boundary():
     assert result["version"] == "agent-intent-v1"
     assert result["intent"] == "discover_videos"
     assert result["specialist"] == "discovery"
-    assert result["tools"][0][0] == "search_youtube_candidates"
+    assert result["tools"][:2] == [
+        ("load_skill", {"name": "youtube-video-search"}),
+        ("search_youtube_candidates", result["tools"][1][1]),
+    ]
 
     write_result = backend._agent_intent_route("帮我发布", {"videoSelection": ["video-1"]})
     assert write_result["nextState"] == "needs_clarification"

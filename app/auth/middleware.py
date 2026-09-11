@@ -30,6 +30,7 @@ _UPLOAD_PATHS = {"/upload", "/uploadSave"}
 _TASK_SUBMISSION_PATHS = {
     "/youtube/search/jobs", "/youtube/workflow/jobs", "/youtube/download/jobs",
     "/youtube/translate/jobs", "/youtube/analysis/jobs", "/youtube/editing/intro/jobs",
+    "/youtube/videos/import/jobs",
     "/postVideo", "/postVideoBatch", "/publish/scheduled-tasks",
 }
 

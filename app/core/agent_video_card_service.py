@@ -70,6 +70,7 @@ def _agent_video_card_status_items(status):
     if status == "pending":
         status = "initial"
     clause, values = _youtube_video_status_clause(status, "videos")
+    storage_clause, storage_values = _youtube_storage_scope_clause("active")
     init_youtube_video_table()
     owner_user_id = _agent_current_user_id()
     if owner_user_id is None:
@@ -78,7 +79,10 @@ def _agent_video_card_status_items(status):
         cursor = conn.cursor()
         _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id)
         conn.commit()
-        where_sql = f"WHERE videos.owner_user_id = %s AND {clause}" if clause else "WHERE videos.owner_user_id = %s"
+        predicates = ["videos.owner_user_id = %s", storage_clause]
+        if clause:
+            predicates.append(clause)
+        where_sql = "WHERE " + " AND ".join(predicates)
         cursor.execute(
             f"""
             SELECT videos.*, groups.name AS group_name, groups.is_default AS group_is_default
@@ -89,7 +93,7 @@ def _agent_video_card_status_items(status):
             {where_sql}
             ORDER BY videos.updated_at DESC, videos.video_id DESC
             """,
-            [owner_user_id, *values],
+            [owner_user_id, *storage_values, *values],
         )
         return [_row_to_youtube_video(row) for row in cursor.fetchall()]
 

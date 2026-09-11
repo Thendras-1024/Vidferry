@@ -58,6 +58,113 @@ def test_other_group_must_match_existing_group(monkeypatch):
     assert session["context"]["pendingApproval"]["status"] == "resolved"
 
 
+def test_group_creation_intent_and_combined_approval(monkeypatch):
+    backend, groups, session = _backend(monkeypatch)
+    monkeypatch.setattr(backend, "create_youtube_video_group", lambda name, owner: {"id": 3, "name": name})
+    monkeypatch.setattr(backend, "save_one_youtube_video", lambda item, query, owner, group_id=None: {"decision": "created", "item": {**item, "groupId": group_id}})
+    assert backend._agent_group_creation_intent('https://youtu.be/abc 创建一个新分组“国产汽车”') == "国产汽车"
+    assert backend._agent_group_creation_intent('https://youtu.be/abc 创建一个分组叫“国产汽车”') == "国产汽车"
+    page_context = {}
+    request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建一个新分组“国产汽车”',
+        page_context,
+        [{"tool": "inspect_youtube_url", "result": {"item": {"id": "abc", "title": "Video", "url": "https://youtu.be/abc"}}}],
+    )
+    assert request["type"] == "youtube_import_combined"
+    resolved = backend._agent_resolve_approval_request(request["requestId"], "session-1", "approve_execute")
+    assert resolved["shouldResume"] is True
+    result = backend._agent_import_approval(
+        "session-1", 'https://youtu.be/abc 创建一个新分组“国产汽车”', page_context,
+        [{"tool": "inspect_youtube_url", "result": {"item": {"id": "abc", "title": "Video", "url": "https://youtu.be/abc"}}}],
+    )
+    assert result is None
+    assert session["context"]["pendingApproval"]["status"] == "completed"
+
+
+def test_similar_group_requires_clarification(monkeypatch):
+    backend, _groups, session = _backend(monkeypatch)
+    monkeypatch.setattr(backend, "_agent_youtube_groups", lambda: [{"id": 1, "name": "国产汽车"}])
+    request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建一个新分组“国产车辆”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {"id": "abc"}}}],
+    )
+    assert request["type"] == "youtube_group_clarification"
+    assert "国产汽车" in request["question"]
+    backend._agent_resolve_approval_request(request["requestId"], "session-1", "use_similar")
+    assert session["context"]["pendingApproval"]["resolvedValue"] == 1
+
+
+def test_creation_request_reuses_exact_group_with_combined_approval(monkeypatch):
+    backend, _groups, _session = _backend(monkeypatch)
+    request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建新分组“旅游”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {
+            "id": "abc", "title": "Travel", "url": "https://youtu.be/abc",
+        }}}],
+    )
+    assert request["type"] == "youtube_import_combined"
+    assert request["reuseGroup"] is True
+    assert "Travel" in request["plan"]
+    assert "https://youtu.be/abc" in request["plan"]
+
+
+def test_clarification_can_continue_with_new_group_name(monkeypatch):
+    backend, _groups, session = _backend(monkeypatch)
+    monkeypatch.setattr(backend, "_agent_youtube_groups", lambda: [{"id": 1, "name": "国产汽车"}])
+    monkeypatch.setattr(backend, "create_youtube_video_group", lambda name, owner: {"id": 3, "name": name})
+    request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建新分组“国产车辆”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {
+            "id": "abc", "title": "Video", "url": "https://youtu.be/abc",
+        }}}],
+    )
+    resolved = backend._agent_resolve_approval_request(request["requestId"], "session-1", "create_other", "新能源车")
+    assert resolved["shouldResume"] is True
+    next_request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建新分组“国产车辆”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {
+            "id": "abc", "title": "Video", "url": "https://youtu.be/abc",
+        }}}],
+    )
+    assert next_request["type"] == "youtube_import_combined"
+    assert next_request["groupName"] == "新能源车"
+
+
+def test_clarification_can_select_another_existing_group(monkeypatch):
+    backend, _groups, session = _backend(monkeypatch)
+    groups = [{"id": 1, "name": "国产汽车"}, {"id": 2, "name": "旅游"}]
+    monkeypatch.setattr(backend, "_agent_youtube_groups", lambda: groups)
+    request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建新分组“国产车辆”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {
+            "id": "abc", "title": "Video", "url": "https://youtu.be/abc",
+        }}}],
+    )
+    backend._agent_resolve_approval_request(request["requestId"], "session-1", "create_other", "旅游")
+    next_request = backend._agent_import_approval(
+        "session-1",
+        'https://youtu.be/abc 创建新分组“国产车辆”',
+        {},
+        [{"tool": "inspect_youtube_url", "result": {"item": {
+            "id": "abc", "title": "Video", "url": "https://youtu.be/abc",
+        }}}],
+    )
+    assert next_request["type"] == "youtube_import_combined"
+    assert next_request["reuseGroup"] is True
+    assert next_request["groupName"] == "旅游"
+
+
 def test_task_meaning_approval_has_five_non_permission_choices(monkeypatch):
     backend, _groups, session = _backend(monkeypatch)
     request = backend._agent_create_task_approval("session-1", "请按计划模式导入视频")

@@ -64,6 +64,7 @@ _publish_account_locks = {}
 _publish_account_locks_guard = threading.Lock()
 _workflow_executor_limits = {
     "search": (WORKFLOW_MAX_SEARCH_JOBS, WORKFLOW_MAX_SEARCH_QUEUED_JOBS),
+    "import": (WORKFLOW_MAX_SEARCH_JOBS, WORKFLOW_MAX_SEARCH_QUEUED_JOBS),
     "download": (WORKFLOW_MAX_DOWNLOAD_JOBS, WORKFLOW_MAX_DOWNLOAD_QUEUED_JOBS),
     "processing": (WORKFLOW_MAX_PROCESSING_JOBS, WORKFLOW_MAX_PROCESSING_QUEUED_JOBS),
     "publish": (WORKFLOW_MAX_PUBLISH_JOBS, WORKFLOW_MAX_PUBLISH_QUEUED_JOBS),

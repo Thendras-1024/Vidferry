@@ -63,6 +63,7 @@ def confirm_agent_import_proposal_route(proposal_id):
     session_id = str(payload.get("sessionId") or "").strip()
     selected_ids = payload.get("selectedIds")
     targets = payload.get("targets")
+    group_assignments = payload.get("groupAssignments")
     scheduled_at = str(payload.get("scheduledAt") or "").strip()
     if not session_id:
         return jsonify({"code": 400, "msg": "缺少 Agent 会话标识", "data": None}), 400
@@ -70,10 +71,12 @@ def confirm_agent_import_proposal_route(proposal_id):
         return jsonify({"code": 400, "msg": "候选视频格式不正确", "data": None}), 400
     if targets is not None and not isinstance(targets, list):
         return jsonify({"code": 400, "msg": "发布目标格式不正确", "data": None}), 400
+    if group_assignments is not None and not isinstance(group_assignments, list):
+        return jsonify({"code": 400, "msg": "分组映射格式不正确", "data": None}), 400
     try:
-        result = confirm_agent_import_proposal(proposal_id, session_id, selected_ids, targets, scheduled_at)
+        result = confirm_agent_import_proposal(proposal_id, session_id, selected_ids, targets, scheduled_at, group_assignments)
         backend_logger.info(
-            "Agent 线索导入完成 proposal_id=%s session_id=%s created=%s duplicate=%s failed=%s",
+            "Agent 线索导入完成 : proposal_id = %s | session_id = %s | created = %s | duplicate = %s | failed = %s",
             proposal_id, session_id, result.get("createdCount"), result.get("duplicateCount"), result.get("failedCount"),
         )
         return jsonify({"code": 200, "msg": "线索导入完成", "data": result}), 200

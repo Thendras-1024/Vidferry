@@ -55,13 +55,23 @@ AGENT_TOOL_SPECS = [
     },
     {
         "name": "list_videos_by_status",
-        "description": "按状态查询视频列表。status 可为 initial/downloaded/processed/published/failed/abnormal/running。",
+        "description": "按状态查询视频列表。status 可为 initial/notDownloaded/downloaded/processed/published/failed/abnormal/running。",
         "parameters": {
             "type": "object",
             "properties": {
                 "status": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": AGENT_MAX_TOOL_ROWS},
             },
+            "additionalProperties": False,
+        },
+        "readOnly": True,
+    },
+    {
+        "name": "list_pending_download_videos",
+        "description": "查询当前用户已导入、本地尚未下载且尚未成功发布的 YouTube 视频；排除已发布或本地文件已清理的历史记录。只读，不会触发下载；不要用于搜索 YouTube 或导入新链接。",
+        "parameters": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": AGENT_MAX_TOOL_ROWS}},
             "additionalProperties": False,
         },
         "readOnly": True,
@@ -187,13 +197,14 @@ AGENT_TOOL_SPECS = [
     },
     {
         "name": "search_youtube_candidates",
-        "description": "按关键词检索 YouTube 候选视频。该工具只返回候选线索，不会导入、下载或修改任何数据。",
+        "description": "仅按明确主题或关键词检索新的 YouTube 候选视频，可带发布时间、播放量和时长筛选；“带下载/待下载/下载队列/下载清单/已导入未下载”属于本地状态查询，不要调用本工具。只返回候选线索，不会导入、下载或修改数据。",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": AGENT_MAX_TOOL_ROWS},
                 "publishedAfter": {"type": "string"},
+                "publishedBefore": {"type": "string"},
                 "minViews": {"type": "integer", "minimum": 0},
                 "maxViews": {"type": "integer", "minimum": 0},
                 "minDurationSeconds": {"type": "integer", "minimum": 0},
@@ -321,7 +332,7 @@ def _agent_enrich_candidate_metadata(item):
     return enriched
 
 
-def search_youtube_candidates(query, limit=None, published_after="", min_views=None, max_views=None, min_duration_seconds=None, max_duration_seconds=None):
+def search_youtube_candidates(query, limit=None, published_after="", min_views=None, max_views=None, min_duration_seconds=None, max_duration_seconds=None, published_before=""):
     query = str(query or "").strip()
     if not query:
         raise ValueError("请提供要检索的 YouTube 主题")
@@ -347,12 +358,15 @@ def search_youtube_candidates(query, limit=None, published_after="", min_views=N
     # 否则容易触发 YouTube 的 429 反爬限制。
     candidates = [item for item in videos if str(item.get("id") or "") not in existing_ids]
     cutoff = str(published_after or "").strip()
+    upper_cutoff = str(published_before or "").strip()
 
     def summary_may_match(item):
         views = int(item.get("viewCount") or 0)
         duration = float(item.get("durationSeconds") or 0)
         published = str(item.get("publishedAt") or "")
         if cutoff and published and published < cutoff:
+            return False
+        if upper_cutoff and published and published > upper_cutoff:
             return False
         if min_views is not None and views > 0 and views < int(min_views):
             return False
@@ -374,11 +388,13 @@ def search_youtube_candidates(query, limit=None, published_after="", min_views=N
     else:
         enriched_candidates = [_agent_enrich_candidate_metadata(item) for item in detail_candidates]
     cutoff = str(published_after or "").strip()
+    upper_cutoff = str(published_before or "").strip()
     def matches(item):
         views = int(item.get("viewCount") or 0)
         duration = float(item.get("durationSeconds") or 0)
         published = str(item.get("publishedAt") or "")
         if cutoff and (not published or published < cutoff): return False
+        if upper_cutoff and (not published or published > upper_cutoff): return False
         if min_views is not None and views < int(min_views): return False
         if max_views is not None and views > int(max_views): return False
         if min_duration_seconds is not None and duration < int(min_duration_seconds): return False
@@ -398,7 +414,7 @@ def search_youtube_candidates(query, limit=None, published_after="", min_views=N
         item["shortCode"] = f"#{item.get('id') or ''}"
         item["description"] = str(item.get("description") or "")[:400]
     return {"query": query, "items": items, "filters": {
-        "publishedAfter": cutoff, "minViews": min_views, "maxViews": max_views,
+        "publishedAfter": cutoff, "publishedBefore": upper_cutoff, "minViews": min_views, "maxViews": max_views,
         "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds,
     }, "searched": len(videos), "excludedExisting": excluded_existing_count}
 
@@ -560,6 +576,10 @@ def list_videos_by_status(status="initial", limit=None):
         "total": int(page.get("total") or 0),
         "items": _agent_attach_latest_tasks([_agent_compact_video(item) for item in page.get("items") or []]),
     }
+
+
+def list_pending_download_videos(limit=None):
+    return list_videos_by_status("notDownloaded", limit)
 
 
 def _agent_find_video(identifier):

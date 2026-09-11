@@ -23,7 +23,7 @@
         maxlength="30"
         show-word-limit
         clearable
-        placeholder="请输入已有分组名称或修改意见"
+        :placeholder="inputPlaceholder"
       />
     </div>
     <template #footer>
@@ -56,6 +56,11 @@ watch(() => props.request, request => {
 
 const selectedOption = computed(() => (props.request?.options || []).find(item => item.id === choice.value))
 const needsInput = computed(() => Boolean(selectedOption.value?.requiresInput) || choice.value === 'refine_plan')
+const inputPlaceholder = computed(() => (
+  props.request?.type === 'youtube_group_clarification' && choice.value === 'create_other'
+    ? '请输入要创建的新分组名称'
+    : '请输入已有分组名称或修改意见'
+))
 const canSubmit = computed(() => Boolean(choice.value) && (!needsInput.value || inputValue.value.trim()) && !props.submitting)
 
 const submit = () => {

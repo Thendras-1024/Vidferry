@@ -116,6 +116,80 @@ def test_selected_video_action_still_creates_only_a_proposal(monkeypatch):
     assert state["tool_results"] == [{"tool": "prepare_video_action", "args": {"action": "process"}, "result": proposal}]
 
 
+@pytest.mark.parametrize("message", [
+    "哪些视频导入了还没有下载的？",
+    "带下载视频有哪些？",
+    "待下载视频有哪些？",
+    "下载视频有哪些？",
+    "下载队列有哪些？",
+    "哪些视频还没有下载？",
+    "哪些视频可以下载？",
+])
+def test_imported_pending_download_query_uses_pending_download_skill(message):
+    backend = _backend()
+    backend.AGENT_INTENT_ORCHESTRATION_ENABLED = True
+
+    assert backend._agent_search_request(message) is None
+    assert backend._select_agent_tools(message) == [
+        ("load_skill", {"name": "youtube-pending-downloads"}),
+        ("list_pending_download_videos", {}),
+    ]
+    assert backend._agent_intent_route(message)["tools"] == backend._select_agent_tools(message)
+
+
+def test_pending_download_status_excludes_published_and_purged_videos():
+    backend = _backend()
+
+    clause, values = backend._youtube_video_status_clause("notDownloaded")
+
+    assert values == []
+    assert "publish_status" in clause
+    assert "local_files_state" in clause
+    assert "published_youtube_materials" in clause
+    assert "confirmed" in clause
+    assert "reused" in clause
+
+
+def test_pending_download_tool_reuses_owner_scoped_status_query(monkeypatch):
+    backend = _backend()
+    monkeypatch.setattr(backend, "list_videos_by_status", lambda status, limit=None: {
+        "status": status, "label": "未下载", "total": 1, "items": [{"id": "video-1"}],
+    })
+
+    assert backend.list_pending_download_videos(5) == {
+        "status": "notDownloaded", "label": "未下载", "total": 1, "items": [{"id": "video-1"}],
+    }
+
+
+def test_pending_download_query_executes_skill_before_tool(monkeypatch):
+    backend = _backend()
+    calls = []
+    monkeypatch.setattr(backend, "_run_agent_tool", lambda name, args, session_id="": calls.append((name, args)) or ({"name": args.get("name")} if name == "load_skill" else {"status": "notDownloaded", "label": "未下载", "total": 0, "items": []}))
+
+    state = backend._node_react_loop({"message": "哪些视频导入了还没有下载的？", "context": {}, "session_id": "session-1"})
+
+    assert calls == [
+        ("load_skill", {"name": "youtube-pending-downloads"}),
+        ("list_pending_download_videos", {}),
+    ]
+    assert "未下载" in state["answer"]
+
+
+def test_youtube_keyword_search_requires_its_skill(monkeypatch):
+    backend = _backend()
+    actions = iter([
+        {"type": "tool", "tool": "search_youtube_candidates", "args": {"query": "旅行"}},
+        {"type": "final", "answer": "完成"},
+    ])
+    monkeypatch.setattr(backend, "_call_agent_contract", lambda *_args, **_kwargs: (next(actions), {}, {}))
+
+    answer, results, _, _ = backend._run_react_loop("搜索 YouTube 旅行视频", {}, "session-1")
+
+    assert answer == "完成"
+    assert "必须先 load_skill" in results[0]["error"]
+    assert "youtube-video-search" in results[0]["error"]
+
+
 def test_changed_selection_invalidates_execution_and_copywriting_proposals(monkeypatch):
     backend = _backend()
     backend._AGENT_EXECUTION_PROPOSALS["proposal-1"] = {

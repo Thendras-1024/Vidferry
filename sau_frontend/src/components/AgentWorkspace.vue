@@ -56,7 +56,7 @@
                     @update:selection="updateAgentVideoSelection"
                     @page="loadAgentVideoStatusCardPage(message, card, $event)"
                   />
-                  <AgentResultCard v-for="card in (message.cards || []).filter(item => item.type !== 'video_status')" :key="`${message.id}-${card.type}-${card.title}`" :card="card" @select-video="selectAgentVideoCard" />
+                  <AgentResultCard v-for="card in (message.cards || []).filter(item => item.type !== 'video_status' && !(message.importProposal && ['youtube_candidate', 'youtube_candidates'].includes(item.type)))" :key="`${message.id}-${card.type}-${card.title}`" :card="card" @select-video="selectAgentVideoCard" />
                   <AgentCopywritingProposal
                     v-if="message.copywritingProposal"
                     :proposal="message.copywritingProposal"
@@ -69,9 +69,23 @@
                     <div class="agent-proposal-title">
                       <span>待确认线索 · {{ message.importProposal.groupName || '未分类' }}</span><strong>{{ message.importProposal.items?.length || 0 }}</strong>
                     </div>
+                    <p v-if="message.importProposal.status === 'pending'" class="agent-proposal-expiry">确认有效期为 30 分钟；后端重启后，仍可在剩余有效时间内继续确认。</p>
                     <el-checkbox-group v-if="message.importProposal.status === 'pending'" v-model="message.selectedCandidateIds" class="agent-proposal-list">
                       <el-checkbox v-for="item in message.importProposal.items || []" :key="item.id" :value="item.id" class="agent-proposal-item">
-                        <span class="agent-proposal-copy"><strong>{{ item.title }}</strong><small>{{ [item.channel, item.duration].filter(Boolean).join(' · ') }}</small></span>
+                        <span class="agent-proposal-copy">
+                          <strong>{{ item.translatedTitle || item.title }}</strong>
+                          <small v-if="item.translatedTitle && item.originalTitle !== item.translatedTitle">原视频标题：{{ item.originalTitle }}</small>
+                          <small>{{ [item.channel, item.duration].filter(Boolean).join(' · ') }}</small>
+                        </span>
+                        <span v-if="videoGroupStore.groups.length" class="agent-proposal-group-label">导入到：</span>
+                        <VideoGroupSelect
+                          v-if="videoGroupStore.groups.length"
+                          v-model="message.importGroupAssignments[item.id]"
+                          size="small"
+                          class="agent-proposal-group"
+                          @click.stop
+                          @mousedown.stop
+                        />
                       </el-checkbox>
                     </el-checkbox-group>
                     <el-checkbox-group v-else-if="message.importProposal.status === 'confirmed'" v-model="message.selectedCandidateIds" class="agent-proposal-list is-readonly">
@@ -79,7 +93,12 @@
                         <el-tooltip v-if="item.metadataScore !== undefined" :content="candidateMetadataScoreHint(item)" placement="top" :show-after="300">
                           <small class="candidate-metadata-score">同批热度 {{ item.metadataScore }}/100</small>
                         </el-tooltip>
-                        <span class="agent-proposal-copy"><strong>{{ item.title }}</strong><small>{{ [item.channel, item.duration].filter(Boolean).join(' · ') }}</small></span>
+                        <span class="agent-proposal-copy">
+                          <strong>{{ item.translatedTitle || item.title }}</strong>
+                          <small v-if="item.translatedTitle && item.originalTitle !== item.translatedTitle">原视频标题：{{ item.originalTitle }}</small>
+                          <small>{{ [item.channel, item.duration].filter(Boolean).join(' · ') }}</small>
+                        </span>
+                        <small class="agent-proposal-group-readonly">导入到：{{ item.groupName || message.importProposal.groupName || '未分类' }}</small>
                       </el-checkbox>
                     </el-checkbox-group>
                     <el-checkbox-group v-if="message.importProposal.status === 'pending' && message.importProposal.requiresTargets" v-model="message.selectedImportAccountIds" class="agent-proposal-targets" @change="normalizeImportAccountSelection(message)">
@@ -124,7 +143,7 @@
                         确认{{ message.importProposal.actionLabel || '导入' }} {{ (message.selectedCandidateIds || []).length }} 个线索
                       </el-button>
                     </div>
-                    <p v-else-if="message.importProposal.status === 'expired'" class="agent-proposal-result">该确认已失效，请重新让 Agent 检索。</p>
+                    <p v-else-if="message.importProposal.status === 'expired'" class="agent-proposal-result">此导入确认已超过 30 分钟有效期，尚未导入任何视频。请重新发送原链接或重新检索，系统会生成新的确认卡片。</p>
                     <p v-if="message.importResult" class="agent-proposal-result">{{ message.importResult }}</p>
                   </section>
                   <section v-if="message.executionProposal" class="agent-proposal">
@@ -517,7 +536,7 @@
     </el-dialog>
 </template>
 <script setup>
-import { reactive, toRefs } from 'vue'
+import { onMounted, reactive, toRefs } from 'vue'
 import { ChatDotRound, Clock, CollectionTag, Delete, DocumentCopy, Loading, Plus, Promotion, RefreshRight, Search } from '@element-plus/icons-vue'
 import AgentCopywritingProposal from '@/components/AgentCopywritingProposal.vue'
 import AgentApprovalDialog from '@/components/AgentApprovalDialog.vue'
@@ -526,6 +545,8 @@ import AgentResultCard from '@/components/AgentResultCard.vue'
 import AgentTaskPlan from '@/components/AgentTaskPlan.vue'
 import AgentVideoStatusCard from '@/components/AgentVideoStatusCard.vue'
 import AgentVideoSelectionTray from '@/components/AgentVideoSelectionTray.vue'
+import VideoGroupSelect from '@/components/VideoGroupSelect.vue'
+import { useVideoGroupStore } from '@/stores/videoGroup'
 
 const props = defineProps({
   workspace: { type: Object, required: true },
@@ -534,6 +555,8 @@ const props = defineProps({
   formatAgentSessionTime: { type: Function, required: true }
 })
 const emit = defineEmits(['open-memory'])
+const videoGroupStore = useVideoGroupStore()
+onMounted(() => { void videoGroupStore.load() })
 
 const {
   agentDrawerVisible, agentLoading, agentInput, agentSessionId, agentMessages, agentMessagesRef,
@@ -585,8 +608,25 @@ const candidateMetadataScoreHint = item => {
 
 .agent-proposal-item {
   display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  padding: 5px 0;
   min-width: 0;
 }
+
+.agent-proposal-item :deep(.el-checkbox__label) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding-left: 6px;
+  white-space: normal;
+}
+
+.agent-proposal-item :deep(.el-checkbox__input) { margin-top: 2px; }
 
 .agent-proposal-copy {
   display: grid;
@@ -605,6 +645,16 @@ const candidateMetadataScoreHint = item => {
 .agent-proposal-copy small,
 .agent-proposal-result {
   color: var(--el-text-color-secondary);
+}
+.agent-proposal-expiry { margin: -2px 0 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+.agent-proposal-group-label { align-self: center; color: var(--el-text-color-secondary); white-space: nowrap; }
+.agent-proposal-group { width: 140px; max-width: 140px; margin-left: auto; flex: 0 0 140px; }
+.agent-proposal-group-readonly { color: var(--el-text-color-secondary); white-space: nowrap; }
+
+@media (max-width: 680px) {
+  .agent-proposal-item :deep(.el-checkbox__label) { flex-wrap: wrap; }
+  .agent-proposal-group-label { margin-left: 26px; }
+  .agent-proposal-group { margin-left: 0; }
 }
 
 .agent-execution-video-list .agent-proposal-item {

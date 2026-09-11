@@ -23,13 +23,18 @@ const props = defineProps({
   taskPlan: { type: Object, default: null }
 })
 
-const planStatusLabel = computed(() => ({
-  completed: '已完成',
-  waiting_user: '等待选择',
-  failed: '未完成',
-  blocked: '已拦截',
-  running: '进行中'
-}[props.taskPlan?.status] || '进行中'))
+const planStatusLabel = computed(() => {
+  const status = props.taskPlan?.status
+  if (status === 'waiting_user') {
+    return props.taskPlan?.waitingFor === 'video_selection' ? '等待选择' : '等待确认'
+  }
+  return ({
+    completed: '已完成',
+    failed: '未完成',
+    blocked: '已拦截',
+    running: '进行中'
+  }[status] || '进行中')
+})
 
 const planTagType = computed(() => ({
   completed: 'success',
