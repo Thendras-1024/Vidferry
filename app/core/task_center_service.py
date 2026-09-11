@@ -9,6 +9,7 @@ _TASK_ACKNOWLEDGE_STATUSES = {"partial", "needs_verification", "failed", "abnorm
 _TASK_RECOVERABLE_STAGES = {"comment_fetch", "comment_review", "comment_render", "subtitle", "highlight_render"}
 _TASK_STAGE_LABELS = {
     "workflow": "工作流", "download": "下载", "transcript": "转写", "analysis": "内容分析",
+    "source_subtitle_analysis": "自动适应判断",
     "content_safety_detect": "内容安全检测", "content_safety_confirm": "风险确认", "content_trim": "风险裁剪",
     "subtitle": "字幕处理", "subtitle_burn": "字幕烧制", "body_burn": "正片烧制",
     "comment_fetch": "评论获取", "comment_review": "评论筛选", "comment_render": "评论烧制",
@@ -156,6 +157,18 @@ def _task_node_state(event, job_status, subtitle_fallback=False):
     if not event:
         return "pending", "", ""
     status = event["status"]
+    if event.get("stage") == "source_subtitle_analysis":
+        metadata = event.get("metadata") or {}
+        if metadata.get("status") == "skipped":
+            return "warning", event["message"], metadata.get("reason") or "当前字幕模式跳过自动适应判断，按既有设置继续"
+        if metadata.get("status") == "degraded":
+            fallback_source = metadata.get("fallbackSource")
+            fallback_reason = metadata.get("fallbackReason")
+            if fallback_source == "ocr":
+                return "warning", "多模态不可用，已切换本地 OCR", fallback_reason or metadata.get("reason") or "自动适应判断降级，按兼容决策继续"
+            if fallback_source == "conservative":
+                return "warning", "自动适应判断不可用，已采用保守策略", fallback_reason or metadata.get("reason") or "未完成视觉判断，按兼容决策继续"
+            return "warning", event["message"], metadata.get("reason") or "自动适应判断降级，按兼容决策继续"
     warning, reason = _task_has_fallback(event, subtitle_fallback)
     if status == "failed" and job_status not in {"failed", "abnormal"} and event["stage"] in _TASK_RECOVERABLE_STAGES:
         return "warning", event["message"], event["message"] or "该阶段失败后已跳过，主流程继续"
@@ -278,12 +291,48 @@ def _task_graph(job, events, material_rows, subtitle_fallback=False, scope="full
     lane("core", "主流程")
     if scope != "processing":
         add_node("download", "download", "下载", "core", 0)
-    transcript_dependencies = ("download",) if scope != "processing" else ()
-    add_node("transcript", "transcript", "转写", "core", 1 + column_offset, transcript_dependencies)
-    add_node("split", "workflow_split", "并行分叉", "core", 2 + column_offset, ("transcript",), True)
-    if scope != "processing":
-        connect("download", "transcript")
-    connect("transcript", "split", "fork")
+
+    source_event = event_by_stage.get("source_subtitle_analysis")
+    subtitle_mode = str(job.get("subtitle_mode") or job.get("subtitleMode") or "legacy").strip().lower()
+    source_enabled = bool(source_event) or subtitle_mode in {"auto", "force_burn", "original"}
+    translation_enabled = _task_option(job, "translationEnabled", True)
+    transcript_enabled = bool(event_by_stage.get("transcript")) or translation_enabled or subtitle_mode == "auto"
+    source_node = None
+    transcript_node = None
+
+    # 自动模式必须先转写才能取得 ASR 语音区间；其他模式先记录跳过判断，
+    # 再按最终字幕开关决定是否需要转写。这样时间线与 runner 的真实顺序一致。
+    if source_enabled and subtitle_mode == "auto":
+        transcript_dependencies = ("download",) if scope != "processing" else ()
+        transcript_node = add_node("transcript", "transcript", "转写", "core", 1 + column_offset, transcript_dependencies)
+        source_node = add_node("source_subtitle", "source_subtitle_analysis", "自动适应", "core", 2 + column_offset, ("transcript",))
+        if scope != "processing":
+            connect("download", "transcript")
+        connect("transcript", "source_subtitle", "serial")
+        split_dependencies = ("source_subtitle",)
+    elif source_enabled:
+        source_dependencies = ("download",) if scope != "processing" else ()
+        source_node = add_node("source_subtitle", "source_subtitle_analysis", "自动适应", "core", 1 + column_offset, source_dependencies)
+        if scope != "processing":
+            connect("download", "source_subtitle")
+        if transcript_enabled:
+            transcript_node = add_node("transcript", "transcript", "转写", "core", 2 + column_offset, ("source_subtitle",))
+            connect("source_subtitle", "transcript", "serial")
+            split_dependencies = ("transcript",)
+        else:
+            split_dependencies = ("source_subtitle",)
+    else:
+        transcript_dependencies = ("download",) if scope != "processing" else ()
+        transcript_node = add_node("transcript", "transcript", "转写", "core", 1 + column_offset, transcript_dependencies)
+        if scope != "processing":
+            connect("download", "transcript")
+        split_dependencies = ("transcript",)
+
+    add_node("split", "workflow_split", "并行分叉", "core", 3 + column_offset if source_enabled else 2 + column_offset, split_dependencies, True)
+    if transcript_node:
+        connect("transcript", "split", "fork")
+    elif source_node:
+        connect("source_subtitle", "split", "fork")
 
     if _task_bool(job.get("contentSafetyReviewEnabled")) or "content_safety_detect" in event_by_stage:
         lane("safety", "内容安全")
@@ -388,7 +437,11 @@ def _task_graph(job, events, material_rows, subtitle_fallback=False, scope="full
     return {"lanes": lanes, "nodes": nodes, "edges": edges, "inferred": True}
 
 
-def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_statuses=(), query_conditions=(), query_values=(), order_by="", page=None, page_size=None, include_meta=False):
+def _publish_center_task_rows(cursor, owner_user_id, *, active_only=False, terminal_statuses=(), publish_filter=None):
+    return _load_publish_center_task_rows(cursor, owner_user_id, active_only=active_only, terminal_statuses=terminal_statuses, publish_filter=publish_filter)
+
+
+def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_statuses=(), query_conditions=(), query_values=(), order_by="", page=None, page_size=None, include_meta=False, publish_filter=None):
     with _db_connect(row_factory=True) as conn:
         cursor = conn.cursor()
         conditions = []
@@ -430,7 +483,13 @@ def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_s
         )
         jobs = [_task_row(row) for row in cursor.fetchall()]
         if not jobs:
-            return ([], total, summary) if include_meta else []
+            publish_rows = _publish_center_task_rows(cursor, owner_user_id, active_only=active_only, terminal_statuses=terminal_statuses, publish_filter=publish_filter) if not job_id else []
+            if include_meta:
+                for publish_job, _events, _materials in publish_rows:
+                    status = _publish_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
+                    summary[status] = summary.get(status, 0) + 1
+                return (publish_rows, len(publish_rows), summary)
+            return publish_rows
         ids = [job.get("id") for job in jobs]
         marks = ",".join("%s" for _ in ids)
         cursor.execute(f"SELECT * FROM youtube_workflow_events WHERE job_id IN ({marks}) ORDER BY started_at, id", ids)
@@ -553,6 +612,14 @@ def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_s
                 event_map.get(str(job.get("id")), []),
                 [item for item in materials if str(item.get("publish_task_id") or "") == task_id],
             ))
+        if not job_id:
+            publish_rows = _publish_center_task_rows(cursor, owner_user_id, active_only=active_only, terminal_statuses=terminal_statuses, publish_filter=publish_filter)
+            rows.extend(publish_rows)
+            if include_meta:
+                for publish_job, _events, _materials in publish_rows:
+                    status = _publish_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
+                    summary[status] = summary.get(status, 0) + 1
+                total += len(publish_rows)
         return (rows, total, summary) if include_meta else rows
 
 
@@ -649,8 +716,10 @@ def list_all_task_center(user_id, *, is_admin=False, task_type="all", status="al
         query_conditions=query_conditions,
         query_values=query_values,
         order_by=_task_unified_sort(sort),
-        page=page,
-        page_size=page_size,
+        publish_filter={
+            "type": task_type, "status": status, "keyword": keyword,
+            "updated_from": updated_from, "updated_to": updated_to,
+        },
         include_meta=True,
     )
     acknowledgements = _task_acknowledgements(user_id)
@@ -658,6 +727,22 @@ def list_all_task_center(user_id, *, is_admin=False, task_type="all", status="al
         _task_unified_item(job, events, materials, acknowledgements.get(f"workflow:{job.get('id')}", ""))
         for job, events, materials in rows
     ]
+    for item in items:
+        if item.get("taskKey", "").startswith("publish:"):
+            item["acknowledged"] = bool(acknowledgements.get(item["taskKey"], ""))
+            item["acknowledgedAt"] = acknowledgements.get(item["taskKey"], "")
+    sort_key = str(sort or "updated_desc").lower()
+    active_statuses = {"queued", "running", "waiting_confirmation", "waiting_publish"}
+    date_field = "createdAt" if sort_key == "created_asc" else "updatedAt"
+    fallback_field = "updatedAt" if date_field == "createdAt" else "createdAt"
+    items.sort(
+        key=lambda item: item.get(date_field) or item.get(fallback_field) or "",
+        reverse=sort_key != "created_asc",
+    )
+    items.sort(key=lambda item: 0 if item.get("status") in active_statuses else 1)
+    total = len(items)
+    start = (page - 1) * page_size
+    items = items[start:start + page_size]
     return {
         "items": items,
         "total": total,
@@ -699,8 +784,9 @@ def list_task_center(user_id, *, is_admin=False, history=False, active_only=Fals
     for job, events, materials in rows:
         if _task_only_download(job, events):
             continue
-        item = _task_item(job, events, materials, acknowledgements.get(f"workflow:{job.get('id')}", ""))
-        if not history:
+        task_key = str(job.get("_task_key") or f"workflow:{job.get('id')}")
+        item = _task_item(job, events, materials, acknowledgements.get(task_key, ""))
+        if not history and item["taskKey"].startswith("workflow:"):
             video_id = str(item.get("videoId") or "").strip()
             video_key = (item.get("ownerUserId"), video_id) if video_id else (item.get("ownerUserId"), item.get("taskKey"))
             if video_key in seen_video_keys:
@@ -739,6 +825,20 @@ def list_task_center(user_id, *, is_admin=False, history=False, active_only=Fals
 
 
 def get_task_center_detail(task_key, user_id, *, is_admin=False):
+    if str(task_key or "").startswith("publish:"):
+        publish_id = str(task_key).split(":", 1)[1]
+        with _db_connect(row_factory=True) as conn:
+            rows = _publish_center_task_rows(
+                conn.cursor(), None if is_admin else int(user_id),
+                publish_filter={"task_id": publish_id},
+            )
+        if not rows:
+            raise LookupError("任务不存在")
+        job, events, materials = rows[0]
+        acknowledgements = _task_acknowledgements(user_id)
+        item = _task_item(job, events, materials, acknowledgements.get(task_key, ""))
+        graph = _task_publish_graph(job, events, materials)
+        return {"task": item, "events": events, "graph": graph}
     if not str(task_key or "").startswith("workflow:"):
         raise LookupError("任务标识无效")
     job_id = str(task_key).split(":", 1)[1]

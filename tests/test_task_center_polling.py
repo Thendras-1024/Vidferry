@@ -240,6 +240,89 @@ def test_publish_graph_uses_live_dispatch_target_status():
     assert target["message"] == "publishing"
 
 
+def _source_timeline_event(status="warning", metadata=None, message="原视频字幕判断已按降级策略处理"):
+    return {
+        "stage": "source_subtitle_analysis",
+        "status": status,
+        "message": message,
+        "startedAt": "2026-08-18T11:00:00",
+        "endedAt": "2026-08-18T11:00:02",
+        "durationSeconds": 2,
+        "metadata": metadata or {"status": "degraded", "reason": "未配置多模态模型"},
+    }
+
+
+def _timeline_event(stage, status="success"):
+    return {
+        "stage": stage,
+        "status": status,
+        "message": stage,
+        "startedAt": "2026-08-18T11:00:00",
+        "endedAt": "2026-08-18T11:00:02",
+        "durationSeconds": 2,
+    }
+
+
+def test_processing_graph_auto_mode_places_source_subtitle_after_transcript():
+    backend = create_backend_module("test_task_center_source_subtitle_auto_graph")
+    job = {
+        "status": "success", "subtitle_mode": "auto", "translation_enabled": True,
+        "cover_intro_enabled": False, "highlight_intro_enabled": False,
+    }
+    events = [_timeline_event("transcript"), _source_timeline_event()]
+
+    graph = backend._task_graph(job, events, [], scope="processing")
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    edges = {(edge["from"], edge["to"]): edge for edge in graph["edges"]}
+
+    assert nodes["source_subtitle"]["stage"] == "source_subtitle_analysis"
+    assert nodes["source_subtitle"]["status"] == "warning"
+    assert nodes["source_subtitle"]["fallbackReason"] == "未配置多模态模型"
+    assert nodes["source_subtitle"]["dependencies"] == ["transcript"]
+    assert edges[("transcript", "source_subtitle")]["kind"] == "serial"
+    assert nodes["split"]["dependencies"] == ["source_subtitle"]
+
+
+def test_processing_graph_original_mode_bypasses_transcript():
+    backend = create_backend_module("test_task_center_source_subtitle_original_graph")
+    job = {
+        "status": "success", "subtitle_mode": "original", "translation_enabled": False,
+        "cover_intro_enabled": False, "highlight_intro_enabled": False,
+    }
+    events = [
+        _source_timeline_event(
+            metadata={"status": "skipped", "reason": "当前字幕模式无需执行 LLM 判断"},
+            message="原视频字幕判断按模式跳过",
+        ),
+        _timeline_event("subtitle"),
+    ]
+
+    graph = backend._task_graph(job, events, [], scope="processing")
+    nodes = {node["id"]: node for node in graph["nodes"]}
+
+    assert "transcript" not in nodes
+    assert nodes["source_subtitle"]["status"] == "warning"
+    assert nodes["source_subtitle"]["fallbackReason"] == "当前字幕模式无需执行 LLM 判断"
+    assert nodes["split"]["dependencies"] == ["source_subtitle"]
+
+
+def test_processing_graph_force_burn_keeps_source_then_transcript_order():
+    backend = create_backend_module("test_task_center_source_subtitle_force_graph")
+    job = {
+        "status": "success", "subtitle_mode": "force_burn", "translation_enabled": True,
+        "cover_intro_enabled": False, "highlight_intro_enabled": False,
+    }
+    events = [_source_timeline_event(metadata={"status": "skipped", "reason": "强制烧制模式不执行 LLM 判断"}), _timeline_event("transcript")]
+
+    graph = backend._task_graph(job, events, [], scope="processing")
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    edges = {(edge["from"], edge["to"]): edge for edge in graph["edges"]}
+
+    assert nodes["transcript"]["dependencies"] == ["source_subtitle"]
+    assert edges[("source_subtitle", "transcript")]["kind"] == "serial"
+    assert nodes["split"]["dependencies"] == ["transcript"]
+
+
 def test_task_center_uses_video_channel_name_for_platform_two():
     backend = create_backend_module()
 

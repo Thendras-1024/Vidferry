@@ -1312,9 +1312,10 @@ def _validate_publish_processed_files(file_list, owner_user_id=None):
         cursor = conn.cursor()
         normalized_paths = []
         for file_reference in references:
+            lookup_values = _material_file_lookup_values(file_reference)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (asset_id = %s OR file_path = %s OR storage_key = %s)",
-                (owner_user_id, file_reference, file_reference, file_reference),
+                "SELECT * FROM file_records WHERE owner_user_id = %s AND (asset_id = %s OR file_path = ANY(%s) OR storage_key = ANY(%s))",
+                (owner_user_id, file_reference, lookup_values, lookup_values),
             )
             record = cursor.fetchone()
             if not record:

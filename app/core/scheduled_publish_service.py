@@ -26,6 +26,20 @@ def _parse_scheduled_publish_time(value):
     return scheduled_at.replace(second=0, microsecond=0)
 
 
+def _scheduled_publish_file_reference(material, resolved_path):
+    """Persist the library-relative key used by file_records for scheduled tasks."""
+    for value in (material.get("storage_key"), material.get("file_path")):
+        text = str(value or "").strip()
+        if text and not Path(text).is_absolute():
+            return text.replace("\\", "/")
+    try:
+        return Path(resolved_path).resolve().relative_to(
+            Path(BASE_DIR / "videoFile").resolve()
+        ).as_posix()
+    except (TypeError, ValueError):
+        return str(resolved_path)
+
+
 def _scheduled_task_targets(cursor, task_id):
     cursor.execute(
         "SELECT * FROM scheduled_publish_targets WHERE task_id = %s ORDER BY platform_type, id",
@@ -110,6 +124,7 @@ def create_scheduled_publish_task(data):
     video_id = material.get("source_video_id") or _material_source_video_id(material)
     if not video_id:
         raise ValueError("发布素材未绑定视频线索")
+    task_file_path = _scheduled_publish_file_reference(material, file_list[0])
     accounts = _check_accounts_for_publish(targets)
     _resolve_publish_tags(targets, data.get("tags"), data.get("customTags"))
     validate_prepublish_guard_or_raise(data, file_list, targets, materials, check_agent=False)
@@ -140,7 +155,7 @@ def create_scheduled_publish_task(data):
         INSERT INTO scheduled_publish_tasks (
             id, video_id, material_id, file_path, scheduled_at, status, message, created_at, updated_at, risk_override, owner_user_id
         ) VALUES (%s, %s, %s, %s, %s, 'scheduled', '等待执行', %s, %s, %s, %s)
-        ''', (task_id, video_id, material.get("id"), file_list[0], scheduled_at.strftime("%Y-%m-%d %H:%M:%S"), now, now, risk_override_json, owner_user_id))
+        ''', (task_id, video_id, material.get("id"), task_file_path, scheduled_at.strftime("%Y-%m-%d %H:%M:%S"), now, now, risk_override_json, owner_user_id))
         for target, account in zip(targets, accounts):
             settings = {
                 "tags": target.get("tags") or [],

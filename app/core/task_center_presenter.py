@@ -35,13 +35,18 @@ def _task_publish_progress_from_attempts(attempts):
 
 
 def _task_publish_retry_data(job, materials):
-    task_id = f"workflow:{job.get('id')}"
-    records = [item for item in materials if str(item.get("publish_task_id") or "") == task_id]
+    task_id = str(job.get("_task_key") or f"workflow:{job.get('id')}")
+    publish_ref_id = str(job.get("_publish_ref_id") or task_id)
+    retry_task_id = publish_ref_id if task_id.startswith("publish:") else task_id
+    records = [
+        item for item in materials
+        if str(item.get("publish_task_id") or "") in {task_id, publish_ref_id}
+    ]
     retry_records = [item for item in records if str(item.get("status") or "") in {"failed", "timeout"}]
     has_blocking_status = any(str(item.get("status") or "") in {"queued", "running", "uncertain", "cancelled"} for item in records)
     can_retry = bool(retry_records) and not has_blocking_status and not any(item.get("retry_source") for item in records)
     return {
-        "publishTaskId": task_id if retry_records else "",
+        "publishTaskId": retry_task_id if retry_records else "",
         "canRetry": can_retry,
         "retryTargets": [
             {
@@ -56,7 +61,7 @@ def _task_publish_retry_data(job, materials):
 
 def _task_item(job, events, materials, acknowledged_at=""):
     job_status = _task_status(job.get("status"))
-    task_key = f"workflow:{job.get('id')}"
+    task_key = str(job.get("_task_key") or f"workflow:{job.get('id')}")
     download_only = _task_only_download(job, events)
     stage_events = [event for event in events if event["stage"] != "workflow"]
     latest = next((event for event in reversed(stage_events) if event["status"] == "running"), None) or (stage_events[-1] if stage_events else None)
@@ -79,6 +84,8 @@ def _task_item(job, events, materials, acknowledged_at=""):
             "waiting_publish": "发布排队中", "running": "发布中", "success": "发布完成", "reused": "发布完成",
             "partial": "部分发布完成", "needs_verification": "发布待核验", "failed": "发布失败", "cancelled": "发布已取消",
         }.get(task_status, "发布")
+        if publish_progress.get("scheduledAt") and task_status == "waiting_publish":
+            stage_label = "等待定时发布"
         if publish_progress.get("retried") and task_status in {"success", "reused"}:
             stage_label = "重试后完成"
         current_stage = f"{stage_label} {completed} / {total}" if total else stage_label

@@ -53,7 +53,14 @@ def test_scheduled_publish_insert_is_owned_and_duplicate_check_is_user_scoped(mo
         "accountId": 7,
     }])
     monkeypatch.setattr(backend, "_validate_publish_processed_files", lambda _files, _owner: (
-        ["video.mp4"], [{"id": 151, "owner_user_id": 42, "source_video_id": "video-1"}]
+        [r"E:\Vidferry\videoFile\42\video.mp4"],
+        [{
+            "id": 151,
+            "owner_user_id": 42,
+            "source_video_id": "video-1",
+            "file_path": "42/video.mp4",
+            "storage_key": "42/video.mp4",
+        }],
     ))
     monkeypatch.setattr(backend, "_check_accounts_for_publish", lambda _targets: [{
         "id": 7, "name": "账号 A", "filePath": "42/bilibili/account.json"
@@ -76,6 +83,8 @@ def test_scheduled_publish_insert_is_owned_and_duplicate_check_is_user_scoped(mo
     duplicate_sql, duplicate_params = next((sql, params) for sql, params in cursor.calls if "FROM published_youtube_materials" in sql)
     assert "owner_user_id" in insert_sql
     assert 42 in insert_params
+    assert "42/video.mp4" in insert_params
+    assert r"E:\Vidferry\videoFile\42\video.mp4" not in insert_params
     assert "owner_user_id = %s" in duplicate_sql
     assert 42 in duplicate_params
     assert result["owner_user_id"] == 42
