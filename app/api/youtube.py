@@ -159,6 +159,23 @@ def get_youtube_search_job_route(job_id):
         return _json_response(500, "获取 YouTube 查询任务失败，请稍后重试", None, 500)
 
 
+@app.route('/youtube/search/presets/query', methods=['GET'])
+def youtube_search_preset_query():
+    try:
+        preset_key = request.args.get("presetKey") or request.args.get("preset")
+        query = build_youtube_search_preset_query(
+            preset_key,
+            _current_account_owner_id(),
+            request.args.get("groupId"),
+        )
+        return _json_response(data={"query": query})
+    except ValueError as e:
+        return _json_response(400, str(e), None, 400)
+    except Exception as e:
+        backend_logger.exception("生成 YouTube 预设关键词失败")
+        return _json_response(500, "生成预设关键词失败，请稍后重试", None, 500)
+
+
 @app.route('/youtube/videos', methods=['GET'])
 def youtube_videos():
     try:
@@ -251,6 +268,53 @@ def import_youtube_video():
     except Exception as e:
         backend_logger.exception("YouTube 单链接导入失败")
         return _json_response(500, "导入 YouTube 视频失败，请稍后重试", None, 500)
+
+
+@app.route('/youtube/videos/import/jobs', methods=['POST'])
+def create_youtube_url_import_job_route():
+    try:
+        recover_stale_youtube_url_import_jobs()
+        payload = request.get_json(silent=True) or {}
+        job = create_youtube_url_import_job(payload, _current_account_owner_id(), payload.get("groupId"))
+        try:
+            _submit_background_task("import", run_youtube_url_import_job, job["jobId"], owner_user_id=job["ownerUserId"])
+        except Exception as submit_error:
+            _update_youtube_url_import_job(
+                job["jobId"],
+                status="failed",
+                message=f"批量导入任务提交失败: {str(submit_error)}",
+                finished_at=datetime.datetime.now().isoformat(timespec="microseconds"),
+                updated_at=datetime.datetime.now().isoformat(timespec="microseconds"),
+            )
+            raise
+        backend_logger.info(
+            "YouTube batch import submitted : job_id = %s | group_id = %s | requested = %s",
+            job["jobId"],
+            job.get("groupId") or "default",
+            job.get("requested") or 0,
+        )
+        return _json_response(202, "accepted", job, 202)
+    except BackgroundQueueFullError as e:
+        return _background_queue_full_response(e)
+    except LookupError as e:
+        return _json_response(404, str(e), None, 404)
+    except ValueError as e:
+        return _json_response(400, str(e), None, 400)
+    except Exception as e:
+        backend_logger.exception("创建 YouTube 批量导入任务失败")
+        return _json_response(500, "创建批量导入任务失败，请稍后重试", None, 500)
+
+
+@app.route('/youtube/videos/import/jobs/<job_id>', methods=['GET'])
+def get_youtube_url_import_job_route(job_id):
+    try:
+        recover_stale_youtube_url_import_jobs()
+        return _json_response(data=get_youtube_url_import_job(job_id, _current_account_owner_id()))
+    except LookupError as e:
+        return _json_response(404, str(e), None, 404)
+    except Exception as e:
+        backend_logger.exception("获取 YouTube 批量导入任务失败")
+        return _json_response(500, "获取批量导入任务失败，请稍后重试", None, 500)
 
 
 @app.route('/youtube/videos/<video_id>/status', methods=['PATCH'])

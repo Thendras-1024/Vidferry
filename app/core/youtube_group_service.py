@@ -6,8 +6,12 @@ def _row_to_youtube_video_group(row):
     return {
         "id": int(item.get("id") or 0),
         "name": item.get("name") or "",
+        "description": item.get("description") or "",
         "isDefault": bool(item.get("is_default") or 0),
         "videoCount": int(item.get("video_count") or 0),
+        "activeVideoCount": int(item.get("active_video_count") or item.get("video_count") or 0),
+        "historyVideoCount": int(item.get("history_video_count") or 0),
+        "totalVideoCount": int(item.get("total_video_count") or item.get("video_count") or 0),
         "createdAt": item.get("created_at") or "",
         "updatedAt": item.get("updated_at") or "",
     }
@@ -22,6 +26,17 @@ def _normalize_youtube_group_name(value):
     if any(ord(char) < 32 for char in name):
         raise ValueError("分组名称不能包含控制字符")
     return name
+
+
+def _normalize_youtube_group_description(value, *, allow_none=False):
+    if value is None and allow_none:
+        return None
+    description = str(value or "").strip()
+    if len(description) > 200:
+        raise ValueError("分组简介不能超过 200 个字符")
+    if any(ord(char) < 32 and char not in "\r\n\t" for char in description):
+        raise ValueError("分组简介不能包含控制字符")
+    return description
 
 
 def _default_youtube_group(cursor, owner_user_id):
@@ -52,12 +67,31 @@ def _resolve_youtube_group(cursor, owner_user_id, group_id=None):
     return row
 
 
+def _youtube_group_row(cursor, group_id, owner_user_id):
+    cursor.execute('''
+    SELECT groups.*,
+           COUNT(videos.id) AS video_count,
+           SUM(CASE WHEN videos.id IS NOT NULL AND COALESCE(videos.local_files_state, 'available') != 'purged' THEN 1 ELSE 0 END) AS active_video_count,
+           SUM(CASE WHEN videos.id IS NOT NULL AND COALESCE(videos.local_files_state, 'available') = 'purged' THEN 1 ELSE 0 END) AS history_video_count,
+           COUNT(videos.id) AS total_video_count
+    FROM youtube_video_groups groups
+    LEFT JOIN youtube_videos videos ON videos.group_id = groups.id AND videos.owner_user_id = groups.owner_user_id
+    WHERE groups.id = %s AND groups.owner_user_id = %s
+    GROUP BY groups.id
+    ''', (int(group_id), owner_user_id))
+    row = cursor.fetchone()
+    return _row_to_youtube_video_group(row) if row else None
+
+
 def list_youtube_video_groups(owner_user_id):
     init_youtube_video_table()
     with _db_connect(row_factory=True) as conn:
         cursor = conn.cursor()
         cursor.execute('''
         SELECT groups.*, COUNT(videos.id) AS video_count
+             , SUM(CASE WHEN videos.id IS NOT NULL AND COALESCE(videos.local_files_state, 'available') != 'purged' THEN 1 ELSE 0 END) AS active_video_count
+             , SUM(CASE WHEN videos.id IS NOT NULL AND COALESCE(videos.local_files_state, 'available') = 'purged' THEN 1 ELSE 0 END) AS history_video_count
+             , COUNT(videos.id) AS total_video_count
         FROM youtube_video_groups groups
         LEFT JOIN youtube_videos videos ON videos.group_id = groups.id AND videos.owner_user_id = groups.owner_user_id
         WHERE groups.owner_user_id = %s
@@ -67,20 +101,21 @@ def list_youtube_video_groups(owner_user_id):
         items = [_row_to_youtube_video_group(row) for row in cursor.fetchall()]
         if not items:
             default_row = _default_youtube_group(cursor, owner_user_id)
-            items = [_row_to_youtube_video_group({**dict(default_row), "video_count": 0})]
+            items = [_row_to_youtube_video_group({**dict(default_row), "video_count": 0, "active_video_count": 0, "history_video_count": 0, "total_video_count": 0})]
     default_group = next((item for item in items if item["isDefault"]), None)
     return {"items": items, "defaultGroupId": default_group["id"] if default_group else None}
 
 
-def create_youtube_video_group(name, owner_user_id):
+def create_youtube_video_group(name, owner_user_id, description=""):
     normalized_name = _normalize_youtube_group_name(name)
+    normalized_description = _normalize_youtube_group_description(description)
     init_youtube_video_table()
     try:
         with _db_connect(row_factory=True) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO youtube_video_groups (name, is_default, owner_user_id) VALUES (%s, 0, %s) RETURNING id",
-                (normalized_name, owner_user_id),
+                "INSERT INTO youtube_video_groups (name, description, is_default, owner_user_id) VALUES (%s, %s, 0, %s) RETURNING id",
+                (normalized_name, normalized_description, owner_user_id),
             )
             group_id = cursor.fetchone()[0]
             cursor.execute("SELECT *, 0 AS video_count FROM youtube_video_groups WHERE id = %s AND owner_user_id = %s", (group_id, owner_user_id))
@@ -89,26 +124,23 @@ def create_youtube_video_group(name, owner_user_id):
         raise ValueError("分组名称已存在") from exc
 
 
-def rename_youtube_video_group(group_id, name, owner_user_id):
+def rename_youtube_video_group(group_id, name, owner_user_id, description=None):
     normalized_name = _normalize_youtube_group_name(name)
+    normalized_description = _normalize_youtube_group_description(description, allow_none=True)
     init_youtube_video_table()
     try:
         with _db_connect(row_factory=True) as conn:
             cursor = conn.cursor()
             group = _resolve_youtube_group(cursor, owner_user_id, group_id)
-            if bool(group["is_default"]):
+            if bool(group["is_default"]) and normalized_name != group["name"]:
                 raise ValueError("默认分组不能重命名")
+            if normalized_description is None:
+                normalized_description = dict(group).get("description") or ""
             cursor.execute(
-                "UPDATE youtube_video_groups SET name = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND owner_user_id = %s",
-                (normalized_name, int(group_id), owner_user_id),
+                "UPDATE youtube_video_groups SET name = %s, description = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND owner_user_id = %s",
+                (normalized_name, normalized_description, int(group_id), owner_user_id),
             )
-            cursor.execute('''
-            SELECT groups.*, COUNT(videos.id) AS video_count
-            FROM youtube_video_groups groups
-            LEFT JOIN youtube_videos videos ON videos.group_id = groups.id
-            WHERE groups.id = %s AND groups.owner_user_id = %s GROUP BY groups.id
-            ''', (int(group_id), owner_user_id))
-            return _row_to_youtube_video_group(cursor.fetchone())
+            return _youtube_group_row(cursor, group_id, owner_user_id)
     except DATABASE_INTEGRITY_ERRORS as exc:
         raise ValueError("分组名称已存在") from exc
 
@@ -171,7 +203,7 @@ def move_youtube_videos_to_group(video_ids, group_id, owner_user_id):
             unchanged_count,
         )
         return {
-            "group": _row_to_youtube_video_group({**dict(group), "video_count": 0}),
+            "group": _row_to_youtube_video_group({**dict(group), "video_count": 0, "active_video_count": 0, "history_video_count": 0, "total_video_count": 0}),
             "movedCount": moved_count,
             "unchangedCount": unchanged_count,
         }

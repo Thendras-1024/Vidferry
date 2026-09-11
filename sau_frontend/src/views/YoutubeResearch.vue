@@ -13,7 +13,7 @@
           class="metric-card"
           :class="[stat.tone, { 'is-active': videoFilter.status === stat.filter }]"
           type="button"
-          @click="setStatusFilter(stat.filter)"
+          @click="stat.action === 'history' ? setHistoryMode(true) : (stat.action === 'active' ? setHistoryMode(false) : setStatusFilter(stat.filter))"
         >
           <span class="metric-label">{{ stat.label }}</span>
           <strong>{{ stat.value }}</strong>
@@ -51,11 +51,19 @@
           <div class="entry-heading">
             <el-icon><Link /></el-icon>
             <div>
-              <h3>单条链接导入</h3>
-              <span>适合已经明确要处理的视频</span>
+              <h3>指定链接导入</h3>
+              <span>粘贴已确定要处理的视频，支持单条或批量</span>
             </div>
           </div>
-          <div class="entry-control">
+
+          <el-segmented
+            v-model="importMode"
+            class="import-mode-switch"
+            :options="importModeOptions"
+            aria-label="链接导入模式"
+          />
+
+          <div v-if="importMode === 'single'" class="import-mode-content">
             <el-form-item label="YouTube 视频链接">
               <el-input
                 v-model="manualForm.url"
@@ -63,13 +71,66 @@
                 placeholder="https://www.youtube.com/watch?v=..."
               />
             </el-form-item>
-            <el-form-item label="目标分组" class="group-field">
-              <VideoGroupSelect v-model="manualForm.groupId" />
+          </div>
+
+          <div v-else class="import-mode-content">
+            <el-form-item label="YouTube 视频链接" class="batch-url-field">
+              <el-input
+                v-model="batchImportForm.urls"
+                type="textarea"
+                :rows="5"
+                clearable
+                :disabled="batchImportLoading"
+                placeholder="每行一个 YouTube 链接，支持直接粘贴多行"
+              />
             </el-form-item>
-            <el-button type="success" :loading="importing" @click="importVideo">
+          </div>
+
+          <div class="import-submit-row">
+            <el-form-item label="目标分组" class="group-field">
+              <VideoGroupSelect
+                v-model="importGroupId"
+                :disabled="batchImportLoading"
+                :scope="historyMode ? 'history' : 'active'"
+              />
+            </el-form-item>
+            <el-button v-if="importMode === 'single'" type="success" :loading="importing" @click="importVideo">
               <el-icon><Link /></el-icon>
               <span>导入链接</span>
             </el-button>
+            <el-button v-else type="success" :loading="batchImportLoading" @click="submitBatchImport">
+              <el-icon><Upload /></el-icon>
+              <span>提交批量导入</span>
+            </el-button>
+          </div>
+          <div v-if="importMode === 'batch'" class="batch-import-hint">
+            已识别 {{ batchImportUrlCount }} 条 / 最多 100 条；重复链接会在提交前去重。
+          </div>
+          <div v-if="batchImportProgress.visible" class="search-progress-panel">
+            <div class="search-progress-text">
+              <span>{{ batchImportProgress.message }}</span>
+              <strong>{{ batchImportSummary }}</strong>
+            </div>
+            <el-progress :percentage="batchImportProgressPercent" :stroke-width="8" :status="batchImportProgressStatus" />
+            <el-table
+              v-if="batchImportProgress.items.length"
+              :data="batchImportProgress.items"
+              size="small"
+              height="260"
+              class="batch-import-table"
+            >
+              <el-table-column prop="ordinal" label="#" width="60" />
+              <el-table-column prop="url" label="链接" min-width="240" show-overflow-tooltip />
+              <el-table-column label="结果" width="120">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="batchImportDecisionType(row.decision)" effect="light">
+                    {{ batchImportDecisionText(row.decision) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="title" label="标题" min-width="180" show-overflow-tooltip />
+              <el-table-column prop="error" label="错误" min-width="220" show-overflow-tooltip />
+            </el-table>
           </div>
         </div>
 
@@ -92,7 +153,7 @@
               />
             </el-form-item>
             <el-form-item label="目标分组" class="group-field">
-              <VideoGroupSelect v-model="form.groupId" :disabled="searchLoading" />
+              <VideoGroupSelect v-model="form.groupId" :disabled="searchLoading" :scope="historyMode ? 'history' : 'active'" />
             </el-form-item>
             <el-form-item label="数量" required class="limit-field">
               <el-input-number v-model="form.limit" :min="1" :max="30" :disabled="searchLoading" controls-position="right" />
@@ -106,12 +167,12 @@
             <span class="keyword-presets-label">常用预设</span>
             <el-button
               v-for="preset in keywordPresets"
-              :key="preset.query"
+              :key="preset.key"
               size="small"
-              :type="form.query === preset.query ? 'primary' : 'default'"
+              :type="preset.dynamic ? (form.query === travelPresetQuery ? 'primary' : 'default') : (form.query === preset.query ? 'primary' : 'default')"
               plain
               :disabled="searchLoading"
-              @click="applyKeywordPreset(preset.query)"
+              @click="applyKeywordPreset(preset)"
             >
               {{ preset.label }}
             </el-button>
@@ -293,7 +354,7 @@
               placeholder="搜索原标题或发布标题"
               aria-label="搜索原标题或发布标题"
             />
-            <VideoGroupSelect v-model="videoFilter.groupId" include-all class="group-filter" />
+            <VideoGroupSelect v-model="videoFilter.groupId" include-all class="group-filter" :scope="historyMode ? 'history' : 'active'" />
             <el-button size="small" :icon="Setting" title="管理线索分组" @click="groupManagerVisible = true" />
             <el-dropdown :disabled="historyMode || selectedVideos.length === 0" @command="moveSelectedVideos">
               <el-button size="small" type="primary" plain :disabled="historyMode || selectedVideos.length === 0">
@@ -1146,15 +1207,12 @@
       </template>
     </el-dialog>
     <el-dialog v-model="moveVideoDialogVisible" title="移动到分组" width="400px" destroy-on-close>
-      <el-select v-model="moveTargetGroupId" placeholder="选择目标分组" style="width: 100%">
-        <el-option
-          v-for="group in videoGroupStore.groups"
-          :key="group.id"
-          :label="group.name"
-          :value="group.id"
-          :disabled="Number(movingVideo?.groupId) === Number(group.id)"
-        />
-      </el-select>
+      <VideoGroupSelect
+        v-model="moveTargetGroupId"
+        placeholder="选择目标分组"
+        :disabled-group-id="movingVideo?.groupId"
+        style="width: 100%"
+      />
       <template #footer>
         <el-button @click="moveVideoDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="movingVideoGroup" @click="confirmMoveVideo">移动</el-button>
@@ -1202,7 +1260,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatDotRound, Clock, Delete, DocumentCopy, Download, Folder, InfoFilled, Link, Plus, Refresh, Search, Setting, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Delete, DocumentCopy, Download, Folder, InfoFilled, Link, Plus, Refresh, Search, Setting, Upload, VideoCamera, VideoPlay } from '@element-plus/icons-vue'
 import { youtubeApi } from '@/api/youtube'
 import { accountApi } from '@/api/account'
 import { materialApi } from '@/api/material'
@@ -1293,16 +1351,31 @@ const searchProgress = reactive({
   status: '',
   message: ''
 })
+const batchImportProgress = reactive({
+  visible: false,
+  jobId: '',
+  requested: 0,
+  found: 0,
+  created: 0,
+  duplicate: 0,
+  failed: 0,
+  status: '',
+  message: '',
+  items: []
+})
 const notificationStore = useNotificationStore()
 const appStore = useAppStore()
 const accountStore = useAccountStore()
 const videoGroupStore = useVideoGroupStore()
 let jobsTimer = null
 let searchJobTimer = null
+let batchImportTimer = null
 let clockTimer = null
 let jobsRequesting = false
 let searchJobRequesting = false
+const batchImportRequesting = ref(false)
 let searchJobPollFailures = 0
+let batchImportPollFailures = 0
 let workflowSettingsLoaded = false
 let loadingWorkflowSettings = false
 let workflowSettingsSaveTimer = null
@@ -1327,14 +1400,209 @@ const form = reactive({
   limit: 8
 })
 
-const keywordPresets = [
-  { label: '中国旅行见闻', query: 'foreigner China travel vlog first time in China' },
-  { label: '中国科技创新', query: 'China technology innovation' },
-  { label: '自然风光纪录片', query: 'beautiful nature documentary 4K' },
-  { label: '传统美食制作', query: 'traditional Chinese food cooking' },
-  { label: '日常手作教程', query: 'satisfying DIY crafts tutorial' },
-  { label: '动物科普趣闻', query: 'cute animals educational documentary' }
+const importMode = ref('single')
+const importModeOptions = [
+  { label: '单条', value: 'single' },
+  { label: '批量', value: 'batch' }
 ]
+const importGroupId = ref('')
+
+const batchImportForm = reactive({
+  urls: ''
+})
+const travelPresetQuery = ref('')
+
+const keywordPresets = [
+  { key: 'travel_china', label: '旅游中国的视频', dynamic: true },
+  { key: 'tech_china', label: '中国的科技', query: 'china technology cars phones drones robots' },
+  { key: 'pet_cute', label: '萌宠视频', query: 'cute pets cats dogs animals' },
+  { key: 'funny', label: '搞笑视频', query: 'funny videos comedy' }
+]
+
+const batchImportLoading = computed(() => batchImportRequesting.value || batchImportProgress.status === 'running' || batchImportProgress.status === 'queued')
+
+const normalizeUrlLines = (text) => {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+}
+
+const batchImportUrlCount = computed(() => normalizeUrlLines(batchImportForm.urls).length)
+
+const batchImportDecisionText = (decision) => ({
+  queued: '处理中',
+  running: '处理中',
+  created: '成功',
+  duplicate: '重复',
+  failed: '失败'
+}[decision] || decision || '未知')
+
+const batchImportDecisionType = (decision) => ({
+  queued: 'warning',
+  running: 'warning',
+  created: 'success',
+  duplicate: 'info',
+  failed: 'danger'
+}[decision] || 'info')
+
+const batchImportProgressPercent = computed(() => {
+  if (!batchImportProgress.requested) return 0
+  return Math.min(100, Math.round((batchImportProgress.found / batchImportProgress.requested) * 100))
+})
+
+const batchImportSummary = computed(() => {
+  const parts = [
+    `已处理 ${batchImportProgress.found} / ${batchImportProgress.requested}`,
+    `成功 ${batchImportProgress.created}`,
+    `重复 ${batchImportProgress.duplicate}`
+  ]
+  if (batchImportProgress.failed > 0) parts.push(`失败 ${batchImportProgress.failed}`)
+  return parts.join(' · ')
+})
+
+const batchImportProgressStatus = computed(() => {
+  if (batchImportProgress.status === 'failed') return 'exception'
+  if (batchImportProgress.status === 'success') return 'success'
+  return undefined
+})
+
+const stopBatchImportPolling = () => {
+  if (batchImportTimer) {
+    window.clearTimeout(batchImportTimer)
+    batchImportTimer = null
+  }
+}
+
+const finishBatchImportPolling = async (job) => {
+  stopBatchImportPolling()
+  batchImportRequesting.value = false
+  if (job.status === 'failed') {
+    ElMessage.error(job.message || '批量导入失败')
+    return
+  }
+  const warnings = []
+  if (Number(job.duplicate || 0) > 0) warnings.push(`重复 ${job.duplicate} 条`)
+  if (Number(job.failed || 0) > 0) warnings.push(`失败 ${job.failed} 条`)
+  if (warnings.length > 0) {
+    ElMessage.warning(`批量导入完成，成功 ${job.created || 0} 条，${warnings.join('，')}`)
+  } else {
+    ElMessage.success(`批量导入完成，成功 ${job.created || 0} 条`)
+  }
+  videoGroupStore.invalidateRelatedCaches()
+  await videoGroupStore.load({ force: true })
+  await loadVideos(false, { force: true })
+}
+
+const applyBatchImportProgress = (job = {}) => {
+  batchImportProgress.visible = true
+  batchImportProgress.jobId = String(job.jobId || batchImportProgress.jobId || '')
+  batchImportProgress.requested = Number(job.requested || batchImportProgress.requested || 0)
+  batchImportProgress.found = Number(job.found || 0)
+  batchImportProgress.created = Number(job.created || 0)
+  batchImportProgress.duplicate = Number(job.duplicate || 0)
+  batchImportProgress.failed = Number(job.failed || 0)
+  batchImportProgress.status = String(job.status || '')
+  batchImportProgress.message = job.message || '正在批量导入链接'
+  batchImportProgress.items = Array.isArray(job.items) ? job.items : batchImportProgress.items
+}
+
+const pollBatchImportJob = async (jobId) => {
+  if (!jobId || jobId !== batchImportProgress.jobId || batchImportRequesting.value) return
+  batchImportRequesting.value = true
+  try {
+    const res = await youtubeApi.getUrlImportJob(jobId)
+    const job = res.data || {}
+    batchImportPollFailures = 0
+    applyBatchImportProgress(job)
+    if (['success', 'failed'].includes(job.status)) {
+      await finishBatchImportPolling(job)
+    } else {
+      stopBatchImportPolling()
+      batchImportTimer = window.setTimeout(() => pollBatchImportJob(jobId), 1200)
+    }
+  } catch (error) {
+    batchImportPollFailures += 1
+    batchImportProgress.message = '批量导入仍在后台执行，正在重新获取进度'
+    if (batchImportPollFailures >= 3) {
+      batchImportRequesting.value = false
+      batchImportProgress.status = 'failed'
+      batchImportProgress.message = '连续读取批量导入进度失败，请稍后刷新页面确认结果'
+      stopBatchImportPolling()
+    } else {
+      stopBatchImportPolling()
+      batchImportTimer = window.setTimeout(() => pollBatchImportJob(jobId), 1200)
+    }
+  } finally {
+    batchImportRequesting.value = false
+  }
+}
+
+const submitBatchImport = async () => {
+  const urls = normalizeUrlLines(batchImportForm.urls)
+  if (urls.length === 0) {
+    ElMessage.warning('请先输入至少一个 YouTube 链接')
+    return
+  }
+  if (urls.length > 100) {
+    ElMessage.warning('单批最多 100 条链接')
+    return
+  }
+  batchImportProgress.visible = true
+  batchImportProgress.jobId = ''
+  batchImportProgress.requested = urls.length
+  batchImportProgress.found = 0
+  batchImportProgress.created = 0
+  batchImportProgress.duplicate = 0
+  batchImportProgress.failed = 0
+  batchImportProgress.status = 'queued'
+  batchImportProgress.message = '正在提交批量导入任务'
+  batchImportProgress.items = []
+  batchImportRequesting.value = true
+  try {
+    const res = await youtubeApi.createUrlImportJob({
+      urlsText: urls.join('\n'),
+      groupId: importGroupId.value || undefined
+    })
+    const job = res.data || {}
+    applyBatchImportProgress(job)
+    batchImportRequesting.value = false
+    await pollBatchImportJob(batchImportProgress.jobId)
+  } catch (error) {
+    batchImportProgress.status = 'failed'
+    batchImportProgress.message = '批量导入失败，请检查链接后重试'
+    ElMessage.error('批量导入失败，请检查链接后重试')
+    batchImportRequesting.value = false
+  }
+}
+
+const presetQueries = {
+  tech_china: 'china technology cars phones drones robots',
+  pet_cute: 'cute pets cats dogs animals',
+  funny: 'funny videos comedy'
+}
+
+const applyKeywordPreset = async (preset) => {
+  if (!preset) return
+  if (preset.dynamic) {
+    try {
+      const res = await youtubeApi.getSearchPresetQuery({
+        presetKey: preset.key,
+        groupId: form.groupId || importGroupId.value || undefined
+      })
+      form.query = res.data?.query || ''
+      travelPresetQuery.value = form.query
+    } catch (error) {
+      ElMessage.warning('生成预设关键词失败，已使用默认词')
+      form.query = 'china travel vlog'
+      travelPresetQuery.value = form.query
+    }
+    persistSearchQuery()
+    return
+  }
+  form.query = preset.query || presetQueries[preset.key] || ''
+  persistSearchQuery()
+}
 
 const showWorkflowJobErrorDetails = (job) => {
   if (!job || !['failed', 'abnormal'].includes(job.status)) return
@@ -1366,14 +1634,8 @@ const persistSearchQuery = () => {
   if (form.query.trim()) flushWorkflowSettings()
 }
 
-const applyKeywordPreset = (query) => {
-  form.query = query
-  persistSearchQuery()
-}
-
 const manualForm = reactive({
-  url: '',
-  groupId: ''
+  url: ''
 })
 
 const workflowForm = reactive({
@@ -1886,7 +2148,7 @@ watch(
   (groupIds) => {
     const hasGroup = value => groupIds.some(id => Number(id) === Number(value))
     if (form.groupId && !hasGroup(form.groupId)) form.groupId = videoGroupStore.defaultGroupId || ''
-    if (manualForm.groupId && !hasGroup(manualForm.groupId)) manualForm.groupId = videoGroupStore.defaultGroupId || ''
+    if (importGroupId.value && !hasGroup(importGroupId.value)) importGroupId.value = videoGroupStore.defaultGroupId || ''
     if (videoFilter.groupId && !hasGroup(videoFilter.groupId)) videoFilter.groupId = ''
   }
 )
@@ -1912,11 +2174,15 @@ const videoFilter = reactive({
 
 const historyMode = computed(() => route.query.view === 'history')
 
-const toggleHistoryMode = () => {
+const setHistoryMode = (enabled) => {
   router.replace({
     path: route.path,
-    query: { ...route.query, view: historyMode.value ? undefined : 'history' }
+    query: { ...route.query, view: enabled ? 'history' : undefined }
   })
+}
+
+const toggleHistoryMode = () => {
+  setHistoryMode(!historyMode.value)
 }
 
 const videoPagination = reactive({
@@ -2513,6 +2779,10 @@ watch(
 const summaryStats = computed(() => {
   const summary = videoSummary.value || {}
   const total = Number(summary.total || videoTotal.value || 0)
+  const allTotal = Number(summary.allTotal || total || 0)
+  const currentTotal = Number(summary.total || total || 0)
+  const activeTotal = Number(summary.activeTotal ?? currentTotal)
+  const historyTotal = Number(summary.historyTotal ?? 0)
   const pendingDownload = Number(summary.pendingDownload || 0)
   const pendingTranslate = Number(summary.pendingTranslate || 0)
   const readyPublish = Number(summary.readyPublish || 0)
@@ -2520,20 +2790,20 @@ const summaryStats = computed(() => {
   const completed = Number(summary.completed || 0)
 
   return [
-    { label: '全部线索', value: total, meta: '当前入库', tone: 'tone-primary', filter: 'all' },
-    { label: '待下载', value: pendingDownload, meta: pendingDownload ? '需要获取素材' : '无待下载', tone: 'tone-info', filter: 'initial' },
-    { label: '待处理', value: pendingTranslate, meta: pendingTranslate ? '需要处理素材' : '无待处理', tone: 'tone-warning', filter: 'downloaded' },
-    { label: '待发布', value: readyPublish, meta: readyPublish ? '可进入发布' : '无待发布', tone: 'tone-ready', filter: 'processed' },
-    { label: '运行中', value: running, meta: running ? '执行中' : '暂无队列', tone: 'tone-running', filter: 'running' },
-    { label: '已完成', value: completed, meta: completed ? '已发布' : '等待完成', tone: 'tone-success', filter: 'published' }
+    { label: '当前线索', value: `${activeTotal} / ${allTotal}`, meta: '未发布或未归档', tone: 'tone-primary', action: 'active' },
+    { label: '历史线索', value: `${historyTotal} / ${allTotal}`, meta: '已归档到历史', tone: 'tone-info', action: 'history' },
+    { label: '待下载', value: `${pendingDownload} / ${allTotal}`, meta: pendingDownload ? '需要获取素材' : '无待下载', tone: 'tone-warning', filter: 'initial' },
+    { label: '待处理', value: `${pendingTranslate} / ${allTotal}`, meta: pendingTranslate ? '需要处理素材' : '无待处理', tone: 'tone-ready', filter: 'downloaded' },
+    { label: '待发布', value: `${readyPublish} / ${allTotal}`, meta: readyPublish ? '可进入发布' : '无待发布', tone: 'tone-running', filter: 'processed' },
+    { label: '已完成', value: `${completed} / ${allTotal}`, meta: historyTotal ? `历史线索 ${historyTotal}` : '等待完成', tone: 'tone-success', filter: 'published' }
   ]
 })
 
 const pipelineStages = computed(() => [
-  { label: '导入/查询', value: `${Number(videoSummary.value?.total || videoTotal.value || 0)} 条线索`, icon: Search },
-  { label: '下载', value: `${Number(videoSummary.value?.downloaded || 0)} 个素材`, icon: Download },
-  { label: '处理', value: `${Number(videoSummary.value?.translated || 0)} 条完成`, icon: VideoCamera },
-  { label: '发布', value: `${Number(videoSummary.value?.completed || 0)} 条完成`, icon: VideoPlay }
+  { key: 'all', label: '导入/查询', value: `${Number(videoSummary.value?.total || videoTotal.value || 0)} / ${Number(videoSummary.value?.allTotal || videoTotal.value || 0)} 条`, icon: Search },
+  { key: 'initial', label: '待下载', value: `${Number(videoSummary.value?.pendingDownload || 0)} / ${Number(videoSummary.value?.allTotal || 0)} 条`, icon: Download },
+  { key: 'processed', label: '待发布', value: `${Number(videoSummary.value?.readyPublish || 0)} / ${Number(videoSummary.value?.allTotal || 0)} 条`, icon: VideoCamera },
+  { key: 'published', label: historyMode.value ? '历史已发布' : '已完成', value: `${Number(videoSummary.value?.completed || 0)} / ${Number(videoSummary.value?.allTotal || 0)} 条`, icon: VideoPlay }
 ])
 
 const searchProgressPercent = computed(() => {
@@ -2751,7 +3021,7 @@ const importVideo = async () => {
   }
   importing.value = true
   try {
-    const res = await youtubeApi.importVideo({ url, groupId: manualForm.groupId || undefined })
+    const res = await youtubeApi.importVideo({ url, groupId: importGroupId.value || undefined })
     lastResult.value = res.data
     manualForm.url = ''
     videoGroupStore.invalidateRelatedCaches()
@@ -3727,7 +3997,7 @@ onMounted(async () => {
   loadingWorkflowSettings = true
   await Promise.all([loadBilibiliCategories(), loadAccounts(), loadPublishAccountGroups(), videoGroupStore.load()])
   form.groupId = videoGroupStore.defaultGroupId || ''
-  manualForm.groupId = videoGroupStore.defaultGroupId || ''
+  importGroupId.value = videoGroupStore.defaultGroupId || ''
   await loadWorkflowSettings()
   syncWorkflowAccountSelections()
   await nextTick()
@@ -3781,6 +4051,7 @@ onBeforeUnmount(() => {
     jobsTimer = null
   }
   stopSearchJobPolling()
+  stopBatchImportPolling()
   if (clockTimer) {
     window.clearInterval(clockTimer)
     clockTimer = null
@@ -4048,7 +4319,7 @@ $ink-strong: var(--vf-text-primary);
 
 .command-grid {
   display: grid;
-  grid-template-columns: minmax(280px, 0.9fr) minmax(420px, 1.25fr);
+  grid-template-columns: minmax(360px, 1fr) minmax(420px, 1.15fr);
   gap: 14px;
 }
 
@@ -4094,6 +4365,16 @@ $ink-strong: var(--vf-text-primary);
   background: $accent-teal;
 }
 
+.import-mode-switch {
+  justify-self: start;
+  margin-bottom: 2px;
+}
+
+.import-mode-content {
+  display: grid;
+  gap: 10px;
+}
+
 .entry-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4101,8 +4382,28 @@ $ink-strong: var(--vf-text-primary);
   gap: 10px;
 }
 
-.import-panel .entry-control {
-  grid-template-columns: minmax(0, 1fr) minmax(150px, 190px) auto;
+.import-submit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.import-submit-row .group-field {
+  max-width: 190px;
+}
+
+.import-submit-row .el-button {
+  min-width: 126px;
+}
+
+.batch-url-field {
+  width: 100%;
+}
+
+.batch-import-hint {
+  color: $text-secondary;
+  font-size: 12px;
 }
 
 .search-control {
@@ -5572,9 +5873,13 @@ $ink-strong: var(--vf-text-primary);
   }
 
   .entry-control,
-  .import-panel .entry-control,
+  .import-submit-row,
   .search-control {
     grid-template-columns: 1fr;
+  }
+
+  .import-submit-row .group-field {
+    max-width: none;
   }
 
   .keyword-field {

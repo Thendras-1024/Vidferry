@@ -298,7 +298,18 @@ def _youtube_video_status_clause(status, video_table="youtube_videos"):
     if status == "abnormal":
         return abnormal_job_sql, []
     if status == "notDownloaded":
-        return "(download_status IS NULL OR download_status != 1)", []
+        return f"""({video_table}.download_status IS NULL OR {video_table}.download_status != 1)
+            AND ({video_table}.publish_status IS NULL OR {video_table}.publish_status != 1)
+            AND COALESCE({video_table}.local_files_state, 'available') != 'purged'
+            AND NOT EXISTS (
+                SELECT 1
+                FROM published_youtube_materials AS material
+                WHERE material.video_id = {video_table}.video_id
+                  AND material.owner_user_id = {video_table}.owner_user_id
+                  AND material.deleted_at IS NULL
+                  AND material.invalidated_at IS NULL
+                  AND COALESCE(NULLIF(material.status, ''), '__unknown__') IN ('confirmed', 'reused')
+            )""", []
     if status == "downloaded":
         return "download_status = 1 AND (translate_status IS NULL OR translate_status NOT IN (1, 2)) AND (publish_status IS NULL OR publish_status != 1)", []
     if status == "notTranslated":
@@ -581,6 +592,19 @@ def _youtube_video_summary(cursor, owner_user_id, keyword="", group_id=None, sto
     }
 
 
+def _youtube_video_summary_pack(cursor, owner_user_id, keyword="", group_id=None, storage_scope="active"):
+    current = _youtube_video_summary(cursor, owner_user_id, keyword, group_id, storage_scope)
+    opposite_scope = "history" if str(storage_scope or "active").strip().lower() != "history" else "active"
+    opposite = _youtube_video_summary(cursor, owner_user_id, keyword, group_id, opposite_scope)
+    return {
+        **current,
+        "storageScope": str(storage_scope or "active"),
+        "activeTotal": int(current["total"] if str(storage_scope or "active").strip().lower() != "history" else opposite["total"]),
+        "historyTotal": int(opposite["total"] if str(storage_scope or "active").strip().lower() != "history" else current["total"]),
+        "allTotal": int(current["total"] + opposite["total"]),
+    }
+
+
 def _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id):
     cursor.execute('''
     UPDATE youtube_videos
@@ -745,7 +769,7 @@ def list_youtube_videos(params=None, owner_user_id=None):
             "total": total,
             "page": page,
             "pageSize": page_size,
-            "summary": _youtube_video_summary(
+            "summary": _youtube_video_summary_pack(
                 cursor,
                 owner_user_id,
                 str(params.get("keyword") or "").strip(),

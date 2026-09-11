@@ -18,6 +18,10 @@ export const youtubeApi = {
     return request.get(`/youtube/search/jobs/${jobId}`, { silentError: true })
   },
 
+  getSearchPresetQuery(params = {}) {
+    return request.get('/youtube/search/presets/query', { params })
+  },
+
   list(params = {}) {
     return request.get('/youtube/videos', { params })
   },
@@ -32,6 +36,14 @@ export const youtubeApi = {
 
   importVideo(data) {
     return request.post('/youtube/videos/import', data, { timeout: 30000 })
+  },
+
+  createUrlImportJob(data) {
+    return request.post('/youtube/videos/import/jobs', data)
+  },
+
+  getUrlImportJob(jobId) {
+    return request.get(`/youtube/videos/import/jobs/${jobId}`, { silentError: true })
   },
 
   getVideoGroups() {

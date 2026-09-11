@@ -13,7 +13,7 @@ def youtube_video_groups_route():
 def create_youtube_video_group_route():
     try:
         payload = request.get_json(silent=True) or {}
-        return _json_response(data=create_youtube_video_group(payload.get("name"), _current_account_owner_id()))
+        return _json_response(data=create_youtube_video_group(payload.get("name"), _current_account_owner_id(), payload.get("description")))
     except ValueError as exc:
         status = 409 if "已存在" in str(exc) else 400
         return _json_response(status, str(exc), None, status)
@@ -25,7 +25,7 @@ def create_youtube_video_group_route():
 def rename_youtube_video_group_route(group_id):
     try:
         payload = request.get_json(silent=True) or {}
-        return _json_response(data=rename_youtube_video_group(group_id, payload.get("name"), _current_account_owner_id()))
+        return _json_response(data=rename_youtube_video_group(group_id, payload.get("name"), _current_account_owner_id(), payload.get("description")))
     except LookupError as exc:
         return _json_response(404, str(exc), None, 404)
     except ValueError as exc:

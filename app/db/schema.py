@@ -17,7 +17,7 @@ _REQUIRED_TABLES = (
     "app_settings", "app_notifications", "user_info", "file_records", "auth_users",
     "agent_sessions", "agent_session_bindings", "agent_session_locks", "agent_rules", "agent_memory_items", "agent_video_selections",
     "agent_messages", "agent_runs", "agent_evaluation_links", "youtube_video_groups", "youtube_videos",
-    "youtube_search_jobs", "youtube_search_job_items", "youtube_workflow_jobs",
+    "youtube_search_jobs", "youtube_search_job_items", "youtube_url_import_jobs", "youtube_url_import_job_items", "youtube_workflow_jobs",
     "youtube_workflow_locks", "youtube_workflow_events", "youtube_workflow_llm_usage_events",
     "youtube_subtitle_audits", "youtube_content_safety_audits", "published_youtube_materials", "scheduled_publish_tasks",
     "scheduled_publish_targets", "auth_sessions", "auth_audit_logs",

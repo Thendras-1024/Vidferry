@@ -33,3 +33,11 @@ def test_agent_video_selection_migration_is_user_scoped():
     content = migration.read_text(encoding="utf-8")
     assert "PRIMARY KEY (owner_user_id, video_id)" in content
     assert "UNIQUE (owner_user_id, position)" in content
+
+
+def test_video_group_description_migration_adds_optional_description():
+    migration = Path("app/db/migrations/postgresql/V043__youtube_video_group_description.sql")
+
+    assert migration.exists()
+    content = migration.read_text(encoding="utf-8")
+    assert "ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''" in content

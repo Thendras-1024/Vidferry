@@ -35,13 +35,13 @@ export const useVideoGroupStore = defineStore('videoGroup', () => {
     return load({ force: true })
   }
 
-  const create = async (name) => {
-    await youtubeApi.createVideoGroup({ name })
+  const create = async (name, description = '') => {
+    await youtubeApi.createVideoGroup({ name, description })
     return refreshAfterMutation()
   }
 
-  const rename = async (groupId, name) => {
-    await youtubeApi.renameVideoGroup(groupId, { name })
+  const rename = async (groupId, name, description) => {
+    await youtubeApi.renameVideoGroup(groupId, { name, description })
     return refreshAfterMutation()
   }
 
