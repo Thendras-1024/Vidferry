@@ -63,12 +63,12 @@ def _log_workflow_failure(stage, job_id, exc):
     return error_fields
 
 
-def _resolve_source_subtitle_processing(job, source_file):
+def _resolve_source_subtitle_processing(job, source_file, transcript_context=None):
     mode = str(job.get("subtitleMode") or "legacy")
     existing = job.get("sourceSubtitleAnalysis") or {}
     decision = existing.get("decision") if isinstance(existing.get("decision"), dict) else {}
     analysis = existing if (
-        int(existing.get("analysisVersion") or 0) >= 3
+        int(existing.get("analysisVersion") or 0) >= 6
         and existing.get("classification") in {"zh", "non_zh", "none", "unknown"}
         and isinstance(existing.get("burnSubtitles"), bool)
         and isinstance(existing.get("subtitleMaskEnabled"), bool)
@@ -81,11 +81,15 @@ def _resolve_source_subtitle_processing(job, source_file):
     event_id = start_workflow_event(job, "source_subtitle_analysis", "正在识别原视频字幕", input_file_path=source_file)
     if analysis is None:
         video_info = _get_video_info(source_file)
+        analysis_kwargs = {}
+        if transcript_context is not None:
+            analysis_kwargs["asr_segments"] = transcript_context.get("segments") or []
         analysis, usage = analyze_source_subtitles(
             job,
             source_file,
             video_info.get("duration") or 0,
             build_workflow_llm_telemetry(job, event_id, "source_subtitle_analysis"),
+            **analysis_kwargs,
         )
         if analysis.get("status") == "degraded":
             notifier = globals().get("create_source_subtitle_degraded_notification")
@@ -104,15 +108,23 @@ def _resolve_source_subtitle_processing(job, source_file):
         subtitle_mask_enabled=int(subtitle_mask_enabled),
         source_subtitle_analysis=analysis,
     )
+    analysis_status = analysis.get("status") or "degraded"
     finish_workflow_event(
         event_id,
-        "success" if analysis.get("status") == "success" else "warning",
-        "原视频字幕判断完成" if analysis.get("status") == "success" else "原视频字幕判断已按降级策略处理",
+        "success" if analysis_status == "success" else "warning",
+        "原视频字幕判断完成" if analysis_status == "success" else (
+            "原视频字幕判断已跳过，按模式继续" if analysis_status == "skipped" else "原视频字幕判断已按降级策略处理"
+        ),
         cloud_usage=_editing_plan_usage(usage) if usage else {},
         metadata={
             "status": analysis.get("status") or "degraded",
             "classification": analysis.get("classification") or "unknown",
             "reason": analysis.get("reason") or "",
+            "fallbackSource": analysis.get("fallbackSource") or "",
+            "fallbackReason": analysis.get("fallbackReason") or "",
+            "confidence": analysis.get("confidence") or "",
+            "confidenceScore": analysis.get("confidenceScore"),
+            "ocr": analysis.get("ocr") or {},
             "burnSubtitles": bool(analysis.get("burnSubtitles")),
             "subtitleMaskEnabled": bool(analysis.get("subtitleMaskEnabled")),
             "effectiveAction": (decision or {}).get("effectiveAction") or "legacy",
@@ -218,15 +230,43 @@ def _ensure_source_title_translation(job):
         return ""
     event_id = start_workflow_event(job, "source_title_translation", "正在翻译原视频标题")
     try:
-        translated = _translate_segments([{"text": source_title}], "zh-CN")
+        translated = _translate_segments([{"text": source_title}], "zh-CN", allow_unchanged=True)
         title = str((translated[0] if translated else {}).get("subtitle") or "").strip()
         if not _is_valid_source_title_translation(title):
             raise RuntimeError("原视频标题翻译结果为空")
-        finish_workflow_event(event_id, "success", "原视频标题翻译完成", metadata={"sourceTitleZh": title, "sourceTitleTranslationStatus": "success"})
+        finish_workflow_event(
+            event_id,
+            "success",
+            "原视频标题翻译完成",
+            metadata={"sourceTitleZh": title, "sourceTitleTranslationStatus": "success"},
+        )
         return title
     except Exception as exc:
-        finish_workflow_event(event_id, "failed", f"原视频标题翻译未生成: {exc}", metadata={"sourceTitleTranslationStatus": "failed"})
-        backend_logger.warning("原视频标题翻译失败 job_id=%s video_id=%s", job.get("id") or "", job.get("videoId") or "", exc_info=True)
+        cause = exc.__cause__ or exc.__context__
+        error_message = " ".join(str(exc).split())[:300]
+        cause_message = " ".join(str(cause).split())[:300] if cause else ""
+        metadata = {
+            "sourceTitleTranslationStatus": "failed",
+            "errorType": exc.__class__.__name__,
+            "causeType": cause.__class__.__name__ if cause else "",
+            "errorMessage": error_message,
+            "causeMessage": cause_message,
+        }
+        finish_workflow_event(
+            event_id,
+            "failed",
+            f"原视频标题翻译失败 : error_type = {exc.__class__.__name__} | cause_type = {cause.__class__.__name__ if cause else '-'}",
+            metadata=metadata,
+        )
+        backend_logger.warning(
+            "source title translation failed : job_id = %s | video_id = %s | error_type = %s | cause_type = %s | error_message = %s",
+            job.get("id") or "-",
+            job.get("videoId") or "-",
+            exc.__class__.__name__,
+            cause.__class__.__name__ if cause else "-",
+            error_message or "-",
+            exc_info=True,
+        )
         return ""
 
 
@@ -555,7 +595,7 @@ def _run_comment_burn_preparation(job):
         return snapshot
 
 
-def _start_parallel_editing_plan(job, source_file):
+def _start_parallel_editing_plan(job, source_file, transcript_context=None):
     job_id = job["id"]
     comment_future = _submit_background_task("comment", _run_comment_burn_preparation, job, owner_user_id=job.get("ownerUserId")) if job.get("commentBurnEnabled") else None
     if not _editing_analysis_required(job):
@@ -570,18 +610,25 @@ def _start_parallel_editing_plan(job, source_file):
         eta="",
     )
     job = {**job, "_highlightIntroEnabled": bool(job.get("highlightIntroEnabled", True))}
-    transcript_event_id = start_workflow_event(job, "transcript", "开始语音转写", input_file_path=source_file)
-    try:
-        segments, language, transcript_file = _prepare_editing_transcript(job, source_file)
-    except Exception as exc:
-        finish_workflow_event(transcript_event_id, "failed", _workflow_error_fields(exc)["error_reason"])
-        raise
-    finish_workflow_event(
-        transcript_event_id,
-        "success",
-        f"语音转写完成，识别到 {len(segments)} 段字幕",
-        output_file_path=transcript_file,
-    )
+    if transcript_context is None:
+        transcript_event_id = start_workflow_event(job, "transcript", "开始语音转写", input_file_path=source_file)
+        try:
+            segments, language, transcript_file = _prepare_editing_transcript(job, source_file)
+        except Exception as exc:
+            finish_workflow_event(transcript_event_id, "failed", _workflow_error_fields(exc)["error_reason"])
+            raise
+        finish_workflow_event(
+            transcript_event_id,
+            "success",
+            f"语音转写完成，识别到 {len(segments)} 段字幕",
+            output_file_path=transcript_file,
+        )
+    else:
+        if transcript_context.get("noSpeech"):
+            raise NoSpeechDetectedError("未检测到可识别人声，已跳过字幕处理。")
+        segments = transcript_context.get("segments") or []
+        language = transcript_context.get("language") or ""
+        transcript_file = transcript_context.get("transcriptFile") or ""
     analysis_event_id = start_workflow_event(job, "analysis", "开始内容分析与文案生成", input_file_path=transcript_file)
     future = _submit_background_task(
         "analysis",
@@ -597,7 +644,7 @@ def _start_parallel_editing_plan(job, source_file):
     return job, future, analysis_event_id, comment_future
 
 
-def _process_subtitles_with_events(job, source_file, language_meta, on_body_burn_started=None, comment_future=None):
+def _process_subtitles_with_events(job, source_file, language_meta, on_body_burn_started=None, comment_future=None, transcript_context=None):
     subtitle_enabled = bool(job.get("translationEnabled", True))
     subtitle_event_id = start_workflow_event(
         job,
@@ -630,6 +677,7 @@ def _process_subtitles_with_events(job, source_file, language_meta, on_body_burn
         build_workflow_llm_telemetry(job, subtitle_event_id, "subtitle"),
         before_burn=start_burn_event,
         comment_future=comment_future,
+        transcript_context=transcript_context,
     )
     processed_file = subtitle_result["path"]
     if burn_event_id:
@@ -739,11 +787,17 @@ def _append_translation_cover_intro(job, source_file, subtitle_result):
         safe_rmtree(work_dir)
 
 
-def _prepare_transcript_with_event(job, source_file):
+def _prepare_transcript_with_event(job, source_file, allow_no_speech=False):
     transcript_event_id = start_workflow_event(job, "transcript", "开始语音转写", input_file_path=source_file)
     work_dir = _ensure_dir(YOUTUBE_PROCESSED_DIR / f"{Path(source_file).stem}_work")
     try:
         segments, language, transcript_file = _get_or_create_transcript(job, source_file, work_dir)
+    except NoSpeechDetectedError as exc:
+        if not allow_no_speech:
+            finish_workflow_event(transcript_event_id, "failed", _workflow_error_fields(exc)["error_reason"])
+            raise
+        finish_workflow_event(transcript_event_id, "success", str(exc))
+        return transcript_event_id, {"segments": [], "language": "", "transcriptFile": "", "noSpeech": True}
     except Exception as exc:
         finish_workflow_event(transcript_event_id, "failed", _workflow_error_fields(exc)["error_reason"])
         raise
@@ -753,7 +807,12 @@ def _prepare_transcript_with_event(job, source_file):
         f"语音转写完成，识别到 {len(segments)} 段字幕",
         output_file_path=transcript_file,
     )
-    return transcript_event_id
+    return transcript_event_id, {
+        "segments": segments,
+        "language": language,
+        "transcriptFile": str(transcript_file),
+        "noSpeech": False,
+    }
 
 
 def run_youtube_download_job(job_id):
@@ -839,6 +898,7 @@ def run_youtube_translate_job(job_id):
         process_version = _normalize_process_version(initial_job.get("processVersion"))
         job = initial_job
         source_file = _resolve_downloaded_source_file(job)
+        transcript_context = None
 
         if job.get("contentSafetyReviewEnabled"):
             try:
@@ -850,13 +910,23 @@ def run_youtube_translate_job(job_id):
                 return
             source_file = _apply_content_safety_trim(job, source_file)
 
-        job = _resolve_source_subtitle_processing(job, source_file)
+        if str(job.get("subtitleMode") or "legacy") == "auto":
+            transcript_event_id, transcript_context = _prepare_transcript_with_event(
+                job, source_file, allow_no_speech=True,
+            )
+        job = (
+            _resolve_source_subtitle_processing(job, source_file)
+            if transcript_context is None
+            else _resolve_source_subtitle_processing(job, source_file, transcript_context)
+        )
         analysis_result = None
         editing_result = None
         if process_version == PROCESS_VERSION_EDITING:
-            job, analysis_future, analysis_event_id, comment_future = _start_parallel_editing_plan(job, source_file)
-        elif job.get("translationEnabled", True):
-            transcript_event_id = _prepare_transcript_with_event(job, source_file)
+            job, analysis_future, analysis_event_id, comment_future = _start_parallel_editing_plan(
+                job, source_file, transcript_context,
+            )
+        elif job.get("translationEnabled", True) and transcript_context is None:
+            transcript_event_id, transcript_context = _prepare_transcript_with_event(job, source_file)
 
         job = update_youtube_workflow_job(
             job_id,
@@ -878,7 +948,14 @@ def run_youtube_translate_job(job_id):
                     owner_user_id=job.get("ownerUserId"),
                 )
 
-        subtitle_result, event_id, burn_event_id = _process_subtitles_with_events(job, source_file, language_meta, start_intro_render, comment_future=comment_future if process_version == PROCESS_VERSION_EDITING else None)
+        subtitle_result, event_id, burn_event_id = _process_subtitles_with_events(
+            job,
+            source_file,
+            language_meta,
+            start_intro_render,
+            comment_future=comment_future if process_version == PROCESS_VERSION_EDITING else None,
+            transcript_context=transcript_context,
+        )
         if process_version == PROCESS_VERSION_EDITING and not job.get("translationEnabled", True):
             start_intro_render(None)
         if job.get("translationEnabled", True) and process_version != PROCESS_VERSION_EDITING:
@@ -1412,6 +1489,7 @@ def run_youtube_workflow(job_id):
                 download_status=1,
                 downloaded_file_path=str(source_file),
             )
+        transcript_context = None
         if agent_download_then_process:
             _validate_burn_profile_source_resolution(
                 job.get("videoId"), job.get("burnProfile"), job.get("ownerUserId"),
@@ -1428,13 +1506,23 @@ def run_youtube_workflow(job_id):
                 return
             source_file = _apply_content_safety_trim(job, source_file)
 
-        job = _resolve_source_subtitle_processing(job, source_file)
+        if str(job.get("subtitleMode") or "legacy") == "auto":
+            transcript_event_id, transcript_context = _prepare_transcript_with_event(
+                job, source_file, allow_no_speech=True,
+            )
+        job = (
+            _resolve_source_subtitle_processing(job, source_file)
+            if transcript_context is None
+            else _resolve_source_subtitle_processing(job, source_file, transcript_context)
+        )
         analysis_result = None
         editing_result = None
         if process_version == PROCESS_VERSION_EDITING:
-            job, analysis_future, analysis_event_id, comment_future = _start_parallel_editing_plan(job, source_file)
-        elif job.get("translationEnabled", True):
-            transcript_event_id = _prepare_transcript_with_event(job, source_file)
+            job, analysis_future, analysis_event_id, comment_future = _start_parallel_editing_plan(
+                job, source_file, transcript_context,
+            )
+        elif job.get("translationEnabled", True) and transcript_context is None:
+            transcript_event_id, transcript_context = _prepare_transcript_with_event(job, source_file)
 
         job = update_youtube_workflow_job(
             job_id,
@@ -1450,7 +1538,14 @@ def run_youtube_workflow(job_id):
             if process_version == PROCESS_VERSION_EDITING and _editing_intro_requested(job):
                 intro_future = _submit_background_task("analysis", _render_parallel_editing_intro, job, source_file, ass_file, analysis_future, owner_user_id=job.get("ownerUserId"))
 
-        subtitle_result, subtitle_event_id, burn_event_id = _process_subtitles_with_events(job, source_file, language_meta, start_intro_render, comment_future=comment_future if process_version == PROCESS_VERSION_EDITING else None)
+        subtitle_result, subtitle_event_id, burn_event_id = _process_subtitles_with_events(
+            job,
+            source_file,
+            language_meta,
+            start_intro_render,
+            comment_future=comment_future if process_version == PROCESS_VERSION_EDITING else None,
+            transcript_context=transcript_context,
+        )
         if process_version == PROCESS_VERSION_EDITING and not job.get("translationEnabled", True):
             start_intro_render(None)
         if job.get("translationEnabled", True) and process_version != PROCESS_VERSION_EDITING:

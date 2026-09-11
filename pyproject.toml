@@ -38,6 +38,10 @@ web = [
   "flask-cors==6.0.0",
   "argon2-cffi==25.1.0",
 ]
+ocr = [
+  "paddleocr>=2.10,<3",
+  "paddlepaddle>=3.0,<4",
+]
 
 [tool.uv]
 package = true

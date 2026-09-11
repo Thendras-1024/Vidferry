@@ -120,6 +120,40 @@ def test_source_subtitle_degradation_notifies_once_per_workflow_job(monkeypatch,
     ]
 
 
+def test_source_subtitle_skip_event_is_not_labeled_as_degraded(monkeypatch, tmp_path):
+    backend = create_backend_module("test_source_subtitle_skip_event_message")
+    job = {
+        "id": "source-subtitle-skip-job",
+        "videoId": "source-subtitle-skip-video",
+        "ownerUserId": 7,
+        "subtitleMode": "original",
+        "translationEnabled": False,
+        "subtitleMaskEnabled": False,
+    }
+    analysis = {
+        "analysisVersion": 6,
+        "status": "skipped",
+        "classification": "unknown",
+        "burnSubtitles": False,
+        "subtitleMaskEnabled": False,
+        "reason": "当前字幕模式无需执行 LLM 判断",
+        "decision": {"translationEnabled": False, "subtitleMaskEnabled": False, "effectiveAction": "original"},
+    }
+    finished = []
+
+    monkeypatch.setattr(backend, "start_workflow_event", lambda *_args, **_kwargs: "event-1")
+    monkeypatch.setattr(backend, "_get_video_info", lambda *_args: {"duration": 1})
+    monkeypatch.setattr(backend, "analyze_source_subtitles", lambda *_args: (analysis, {}))
+    monkeypatch.setattr(backend, "build_workflow_llm_telemetry", lambda *_args: {})
+    monkeypatch.setattr(backend, "update_youtube_workflow_job", lambda _job_id, **changes: {**job, **changes})
+    monkeypatch.setattr(backend, "finish_workflow_event", lambda *args, **_kwargs: finished.append(args))
+
+    backend._resolve_source_subtitle_processing(job, tmp_path / "source.mp4")
+
+    assert finished[0][1] == "warning"
+    assert finished[0][2] == "原视频字幕判断已跳过，按模式继续"
+
+
 def test_old_auto_subtitle_analysis_is_rechecked(monkeypatch, tmp_path):
     backend = create_backend_module("test_source_subtitle_analysis_recheck_backend")
     job = {
@@ -160,6 +194,46 @@ def test_old_auto_subtitle_analysis_is_rechecked(monkeypatch, tmp_path):
     assert updated["translation_enabled"] == 0
     assert updated["subtitle_mask_enabled"] == 0
     assert updated["source_subtitle_analysis"] == new_analysis
+
+
+def test_source_subtitle_processing_passes_transcript_context(monkeypatch, tmp_path):
+    backend = create_backend_module("test_source_subtitle_transcript_context_backend")
+    job = {
+        "id": "source-subtitle-job",
+        "subtitleMode": "auto",
+        "translationEnabled": True,
+        "subtitleMaskEnabled": False,
+    }
+    captured = {}
+    analysis = {
+        "analysisVersion": 6,
+        "status": "success",
+        "classification": "none",
+        "burnSubtitles": True,
+        "subtitleMaskEnabled": False,
+        "reason": "未发现原视频对白字幕",
+        "decision": {"translationEnabled": True, "subtitleMaskEnabled": False, "effectiveAction": "burn"},
+    }
+
+    monkeypatch.setattr(backend, "start_workflow_event", lambda *_args, **_kwargs: "event-1")
+    monkeypatch.setattr(backend, "_get_video_info", lambda *_args: {"duration": 60})
+    def analyze(*_args, **kwargs):
+        captured["segments"] = kwargs["asr_segments"]
+        return analysis, {}
+
+    monkeypatch.setattr(backend, "analyze_source_subtitles", analyze)
+    monkeypatch.setattr(backend, "build_workflow_llm_telemetry", lambda *_args: {})
+    monkeypatch.setattr(backend, "update_youtube_workflow_job", lambda _job_id, **changes: {**job, **changes})
+    monkeypatch.setattr(backend, "finish_workflow_event", lambda *_args, **_kwargs: None)
+
+    segments = [{"start": 12.0, "end": 18.0, "text": "spoken"}]
+    backend._resolve_source_subtitle_processing(
+        job,
+        tmp_path / "source.mp4",
+        {"segments": segments, "language": "en", "transcriptFile": "transcript.json", "noSpeech": False},
+    )
+
+    assert captured["segments"] == segments
 
 
 def test_new_workflow_job_insert_includes_auto_subtitle_snapshot(monkeypatch):

@@ -108,6 +108,34 @@ python scripts/evaluate.py run --suite translation --system review --run-id tran
 python scripts/evaluate.py run --suite agent --run-id agent-candidate --trials 3
 ```
 
+## 原视频字幕识别
+
+从原始下载目录生成 5 段 × 30 帧的数据集（不读取 `videos/processed` 或 `videoFile`）：
+
+```powershell
+python -m evaluation.cli source-subtitle-build
+```
+
+用独立视觉标注器填写同目录的 `source_subtitle.annotations.jsonl` 后合并金标，再分别运行 12 帧和 30 帧评测：
+
+```powershell
+python -m evaluation.cli source-subtitle-annotate
+python -m evaluation.cli run --suite source_subtitle --run-id source-subtitle-12 --frame-count 12
+python -m evaluation.cli run --suite source_subtitle --run-id source-subtitle-30 --frame-count 30
+python -m evaluation.cli source-subtitle-compare --run-12 source-subtitle-12 --run-30 source-subtitle-30 --output evaluation/results/source-subtitle-compare.json
+```
+
+本地 OCR fallback 使用同一份金标独立评测，不调用多模态模型：
+
+```powershell
+& E:\miniforge3\envs\vidferry\python.exe -m pip install -e ".[ocr]"
+& E:\miniforge3\envs\vidferry\python.exe -m evaluation.cli run --suite source_subtitle --system ocr --run-id source-subtitle-ocr-12 --frame-count 12 --input-layout individual
+```
+
+OCR 结果全部标记为 `degraded`，并额外统计 `fallbackCoverage`、`byConfidence` 和 `dangerousFallbackRate`；未安装可选依赖时不会影响项目启动。
+
+评测复用生产字幕判断的消息、契约、模型和重试参数；原始帧只抽取一次。金标字段为 `goldLabel`、`goldReason`、`goldEvidenceFrameIndices` 和 `goldConfidence`，模型输出不会自动成为金标。
+
 中断后使用相同 `run-id` 加 `--resume`；已成功的案例不会重复运行，失败案例会重试。运行中任一案例失败时仍保存 `raw.jsonl` 和 `summary.json`，但命令返回非零且 `complete` 为 `false`。
 
 ## 人工盲评

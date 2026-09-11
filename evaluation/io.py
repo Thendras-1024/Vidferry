@@ -86,8 +86,12 @@ def validate_manifest(cases, suite, *, system=""):
         seen.add(case_id)
         if case.get("schemaVersion") != SCHEMA_VERSION:
             errors.append(f"{prefix} | schemaVersion must be {SCHEMA_VERSION}")
-        if case.get("status") != "ready":
-            errors.append(f"{prefix} | status must be ready")
+        status = str(case.get("status") or "")
+        if status != "ready":
+            if not (suite == "source_subtitle" and status == "error" and str(case.get("error") or "").strip()):
+                errors.append(f"{prefix} | status must be ready")
+            elif suite == "source_subtitle":
+                continue
         language = str(case.get("language") or "")
         if suite in {"asr", "translation"} and language not in SUPPORTED_LANGUAGES:
             errors.append(f"{prefix} | unsupported language = {language or '-'}")
@@ -130,6 +134,62 @@ def validate_manifest(cases, suite, *, system=""):
                     errors.append(f"{prefix} | expected.workflowTerminal must be object")
             if not isinstance(case.get("frozenTools", {}), dict):
                 errors.append(f"{prefix} | frozenTools must be object")
+        elif suite == "source_subtitle":
+            if not str(case.get("videoId") or "").strip():
+                errors.append(f"{prefix} | missing = videoId")
+            media = Path(str(case.get("media") or ""))
+            if not str(case.get("media") or "").strip():
+                errors.append(f"{prefix} | missing = media")
+            elif media.is_absolute():
+                errors.append(f"{prefix} | media must be project-relative")
+            elif not (PROJECT_ROOT / media).is_file():
+                errors.append(f"{prefix} | media not found = {media}")
+            input_layout = str(case.get("inputLayout") or (case.get("sampling") or {}).get("inputLayout") or "individual")
+            frames = case.get("frames")
+            if input_layout == "montage4":
+                if not isinstance(frames, list) or len(frames) != 12:
+                    errors.append(f"{prefix} | montage4 frames must contain 12 items")
+                else:
+                    indexes = [item.get("frameIndex") for item in frames if isinstance(item, dict)]
+                    if indexes != list(range(1, 13)):
+                        errors.append(f"{prefix} | montage frameIndex must be 1..12")
+                    for frame in frames:
+                        frame_media = Path(str((frame or {}).get("media") or "")) if isinstance(frame, dict) else Path("")
+                        source_frames = (frame or {}).get("sourceFrames") if isinstance(frame, dict) else None
+                        if not str(frame_media) or frame_media.is_absolute() or not (PROJECT_ROOT / frame_media).is_file():
+                            errors.append(f"{prefix} | montage media not found")
+                            break
+                        if not isinstance(source_frames, list) or len(source_frames) != 4:
+                            errors.append(f"{prefix} | montage sourceFrames must contain 4 items")
+                            break
+                candidates = case.get("candidateFrames")
+                if not isinstance(candidates, list) or len(candidates) != 48:
+                    errors.append(f"{prefix} | candidateFrames must contain 48 items")
+                indices = (case.get("evalFrameIndices") or {}).get("12")
+                if indices != list(range(1, 13)):
+                    errors.append(f"{prefix} | montage evalFrameIndices.12 is not deterministic")
+            else:
+                if not isinstance(frames, list) or len(frames) != 30:
+                    errors.append(f"{prefix} | frames must contain 30 items")
+                else:
+                    indexes = [item.get("frameIndex") for item in frames if isinstance(item, dict)]
+                    if indexes != list(range(1, 31)):
+                        errors.append(f"{prefix} | frameIndex must be 1..30")
+                    for frame in frames:
+                        frame_media = Path(str((frame or {}).get("media") or "")) if isinstance(frame, dict) else Path("")
+                        if not str(frame_media) or frame_media.is_absolute() or not (PROJECT_ROOT / frame_media).is_file():
+                            errors.append(f"{prefix} | frame media not found")
+                            break
+                indices = (case.get("evalFrameIndices") or {}).get("12")
+                if indices != [1, 4, 6, 9, 12, 14, 17, 19, 22, 25, 27, 30]:
+                    errors.append(f"{prefix} | evalFrameIndices.12 is not deterministic")
+            label = str(case.get("goldLabel") or "").strip()
+            if label not in {"zh", "non_zh", "none"}:
+                errors.append(f"{prefix} | goldLabel must be zh, non_zh or none")
+            if not str(case.get("goldReason") or "").strip():
+                errors.append(f"{prefix} | missing = goldReason")
+            if str(case.get("goldConfidence") or "").strip().lower() not in {"high", "medium", "low"}:
+                errors.append(f"{prefix} | goldConfidence must be high, medium or low")
         else:
             errors.append(f"unsupported suite = {suite}")
             break

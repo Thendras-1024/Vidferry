@@ -46,3 +46,7 @@ xhs>=0.2.13
 
 # Windows 下 B 站扫码登录的伪终端支持
 pywinpty==3.0.5; sys_platform == "win32"
+
+# Optional local OCR fallback. Install only when multimodal fallback is needed.
+# paddleocr>=2.10,<3
+# paddlepaddle>=3.0,<4

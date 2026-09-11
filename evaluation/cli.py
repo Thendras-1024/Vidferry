@@ -19,14 +19,20 @@ from .io import (
 from .manifests import initialize_manifests
 from .agent_v2 import export_completed_annotations, initialize_v2_manifest
 from .reporting import compare_runs
+from .source_subtitle import (
+    apply_source_subtitle_annotations,
+    build_source_subtitle_dataset,
+    compare_source_subtitle_runs,
+)
 from .suites import run_evaluation
 
 
-DEFAULT_SYSTEMS = {"asr": "faster-whisper", "translation": "google-review", "agent": "agent"}
+DEFAULT_SYSTEMS = {"asr": "faster-whisper", "translation": "google-review", "agent": "agent", "source_subtitle": "vision"}
 SYSTEMS = {
     "asr": ("faster-whisper", "replay"),
     "translation": ("google", "review", "google-review", "replay"),
     "agent": ("agent", "replay"),
+    "source_subtitle": ("vision", "ocr"),
 }
 
 
@@ -42,6 +48,8 @@ def build_parser():
     run.add_argument("--trials", type=int, default=3)
     run.add_argument("--result-root", type=Path, default=DEFAULT_RESULT_ROOT)
     run.add_argument("--resume", action="store_true")
+    run.add_argument("--frame-count", type=int, choices=(12, 30), default=12)
+    run.add_argument("--input-layout", choices=("individual", "montage4"))
 
     compare = commands.add_parser("compare", help="比较基线和候选运行")
     compare.add_argument("--baseline", required=True)
@@ -68,6 +76,23 @@ def build_parser():
     annotation_export.add_argument("--source", type=Path, required=True)
     annotation_export.add_argument("--output", type=Path, required=True)
     annotation_export.add_argument("--audit", type=Path, required=True)
+
+    source_build = commands.add_parser("source-subtitle-build", help="抽取原视频字幕识别评测帧")
+    source_build.add_argument("--video-root", type=Path, default=Path("videos/youtube"))
+    source_build.add_argument("--transcript-root", type=Path, default=Path("videos/transcripts"))
+    source_build.add_argument("--media-root", type=Path, default=Path("evaluation/media/source_subtitle"))
+    source_build.add_argument("--manifest", type=Path, default=Path("evaluation/manifests/v1/source_subtitle.jsonl"))
+    source_build.add_argument("--force", action="store_true")
+
+    source_annotate = commands.add_parser("source-subtitle-annotate", help="合并 GPT 视觉标注到字幕评测清单")
+    source_annotate.add_argument("--manifest", type=Path, default=Path("evaluation/manifests/v1/source_subtitle.jsonl"))
+    source_annotate.add_argument("--annotations", type=Path)
+    source_annotate.add_argument("--output", type=Path)
+
+    source_compare = commands.add_parser("source-subtitle-compare", help="比较 12 帧和 30 帧字幕识别结果")
+    source_compare.add_argument("--run-12", type=Path, required=True)
+    source_compare.add_argument("--run-30", type=Path, required=True)
+    source_compare.add_argument("--output", type=Path, required=True)
     return parser
 
 
@@ -103,6 +128,9 @@ def _run(args, argv):
     run_dir = safe_run_directory(args.run_id, args.result_root, resume=args.resume)
     metadata = run_metadata(run_id=args.run_id, suite=args.suite, system=system, manifest=manifest, command=argv)
     metadata["trials"] = max(1, args.trials) if args.suite == "agent" else 1
+    if args.suite == "source_subtitle":
+        metadata["frameCount"] = args.frame_count
+        metadata["inputLayout"] = args.input_layout or str((cases[0].get("inputLayout") if cases else "") or "individual")
     existing_metadata_path = run_dir / "metadata.json"
     if args.resume and existing_metadata_path.is_file():
         existing = json.loads(existing_metadata_path.read_text(encoding="utf-8"))
@@ -201,6 +229,34 @@ def main(argv=None):
             result = export_completed_annotations(args.source, args.output, args.audit)
             print(f"eval agent annotations exported : accepted = {result['accepted']} | rejected = {result['rejected']}")
             return 0 if not result["rejected"] else 2
+        if args.command == "source-subtitle-build":
+            result = build_source_subtitle_dataset(
+                video_root=args.video_root,
+                transcript_root=args.transcript_root,
+                media_root=args.media_root,
+                manifest_path=args.manifest,
+                force=args.force,
+            )
+            print(
+                "eval source subtitle dataset built : "
+                f"videos = {result['videos']} | cases = {result['cases']} | "
+                f"frames = {result['frames']} | errors = {result['errors']}"
+            )
+            return 0 if not result["errors"] else 2
+        if args.command == "source-subtitle-annotate":
+            annotations = args.annotations or args.manifest.with_name(args.manifest.stem + ".annotations.jsonl")
+            result = apply_source_subtitle_annotations(
+                manifest_path=args.manifest,
+                annotations_path=annotations,
+                output_path=args.output,
+            )
+            print(f"eval source subtitle annotations applied : updated = {result['updated']} | total = {result['total']}")
+            return 0
+        if args.command == "source-subtitle-compare":
+            result = compare_source_subtitle_runs(args.run_12, args.run_30)
+            write_json(args.output, result)
+            print(f"eval source subtitle comparison finished : paired = {result['pairedCases']} | corrected_by_30 = {result['correctedBy30']} | regressed_by_30 = {result['regressedBy30']}")
+            return 0
         if args.command == "validate":
             return _validate(args)
         if args.command == "run":

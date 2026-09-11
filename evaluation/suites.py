@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .io import PROJECT_ROOT, append_jsonl, existing_success_keys, load_jsonl, write_json
 from .metrics import grade_agent_case, score_asr_case, score_translation_case, translation_completion
+from .source_subtitle import aggregate_source_subtitle, run_source_subtitle_case, run_source_subtitle_ocr_case, score_source_subtitle_case
 
 
 _ERROR_SECRET = re.compile(r"sk-[A-Za-z0-9_-]{12,}")
@@ -252,6 +253,15 @@ def system_metadata(suite, system):
             "device": os.environ.get("WHISPER_DEVICE", "cpu"),
             "computeType": os.environ.get("WHISPER_COMPUTE_TYPE", "int8"),
         }
+    if suite == "source_subtitle" and system != "replay":
+        if system == "ocr":
+            return {"model": "paddleocr", "engineVersion": "optional-local", "promptVersion": "rule-classifier-v1"}
+        from app import config
+
+        return {
+            "model": config.MULTIMODAL_LLM_MODEL,
+            "promptVersion": "source-subtitle-v3",
+        }
     if suite in {"translation", "agent"} and system != "replay":
         from app import config
         from app.core import llm_prompts
@@ -403,7 +413,15 @@ def summarize(raw_path, metadata):
     rows = list(latest.values())
     succeeded = [row for row in rows if row.get("status") == "success"]
     suite = metadata["suite"]
-    aggregate = _aggregate_asr(succeeded, rows) if suite == "asr" else _aggregate_translation(succeeded, rows) if suite == "translation" else _aggregate_agent(succeeded, rows)
+    aggregate = (
+        _aggregate_asr(succeeded, rows)
+        if suite == "asr"
+        else _aggregate_translation(succeeded, rows)
+        if suite == "translation"
+        else _aggregate_agent(succeeded, rows)
+        if suite == "agent"
+        else aggregate_source_subtitle(succeeded, rows)
+    )
     return {
         **metadata,
         "complete": len(succeeded) == len(rows) and bool(rows),
@@ -417,7 +435,17 @@ def summarize(raw_path, metadata):
 def run_evaluation(cases, *, suite, system, trials, run_dir, metadata, resume=False):
     raw_path = Path(run_dir) / "raw.jsonl"
     completed = existing_success_keys(raw_path) if resume else set()
-    run_case = run_asr_case if suite == "asr" else run_translation_case if suite == "translation" else run_agent_case
+    run_case = (
+        run_asr_case
+        if suite == "asr"
+        else run_translation_case
+        if suite == "translation"
+        else run_agent_case
+        if suite == "agent"
+        else lambda case, selected_system: (run_source_subtitle_ocr_case if selected_system == "ocr" else run_source_subtitle_case)(
+            case, frame_count=int(metadata.get("frameCount") or 12), input_layout=metadata.get("inputLayout"),
+        )
+    )
     trial_count = max(1, trials if suite == "agent" else 1)
     for case in cases:
         for trial in range(1, trial_count + 1):
@@ -428,10 +456,23 @@ def run_evaluation(cases, *, suite, system, trials, run_dir, metadata, resume=Fa
             print(f"eval case started : suite = {suite} | case_id = {case['id']} | trial = {trial}", flush=True)
             started = time.perf_counter()
             row = {"id": case["id"], "trial": trial, "suite": suite, "language": case.get("language", ""), "tags": list(case.get("tags") or [])}
+            if suite == "source_subtitle" and case.get("status") == "error":
+                row.update({"status": "error", "input": _safe_input(case, suite), "error": str(case.get("error") or "frame extraction failed")})
+                append_jsonl(raw_path, row)
+                print(f"eval case failed : suite = {suite} | case_id = {case['id']} | trial = {trial} | error_type = dataset_error", flush=True)
+                continue
             try:
                 output = run_case(case, system)
                 output.setdefault("durationMs", round((time.perf_counter() - started) * 1000, 2))
-                metrics = score_asr_case(case, output) if suite == "asr" else score_translation_case(case, output) if suite == "translation" else grade_agent_case(case, output)
+                metrics = (
+                    score_asr_case(case, output)
+                    if suite == "asr"
+                    else score_translation_case(case, output)
+                    if suite == "translation"
+                    else grade_agent_case(case, output)
+                    if suite == "agent"
+                    else score_source_subtitle_case(case, output)
+                )
                 if suite == "translation":
                     output["completionStatus"] = translation_completion(output)
                     if output["completionStatus"] == "degraded":
@@ -454,4 +495,6 @@ def _safe_input(case, suite):
         return {key: case.get(key) for key in ("media", "reference", "entities", "timings")}
     if suite == "translation":
         return {key: case.get(key) for key in ("source", "references", "previous", "following", "entities")}
+    if suite == "source_subtitle":
+        return {key: case.get(key) for key in ("videoId", "segmentIndex", "segmentStartSeconds", "segmentEndSeconds", "goldLabel", "goldConfidence", "needsReview")}
     return {key: case.get(key) for key in ("message", "context", "initialState", "expected")}

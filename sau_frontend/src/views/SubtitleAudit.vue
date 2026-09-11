@@ -120,6 +120,8 @@
             <section class="auto-decision">
               <div><span>判断结论</span><strong>{{ sourceSubtitleLabel(detail.sourceSubtitleAnalysis?.status, detail.sourceSubtitleAnalysis?.classification) }}</strong></div>
               <div><span>实际动作</span><strong>{{ sourceActionLabel(detail.sourceSubtitleAnalysis?.decision?.effectiveAction) }}</strong></div>
+              <div v-if="detail.sourceSubtitleAnalysis?.fallbackSource"><span>判断来源</span><strong>多模态不可用，已切换本地 OCR</strong></div>
+              <div v-if="detail.sourceSubtitleAnalysis?.confidence"><span>OCR 置信度</span><strong>{{ detail.sourceSubtitleAnalysis.confidence }} · {{ ((detail.sourceSubtitleAnalysis.confidenceScore || 0) * 100).toFixed(1) }}%</strong></div>
               <p>{{ detail.sourceSubtitleAnalysis?.reason || '该历史任务没有保存自动适应判断摘要。' }}</p>
             </section>
             <section v-if="sourceAttempts.length" class="attempt-list"><div class="section-caption">判断尝试</div><div v-for="attempt in sourceAttempts" :key="attempt.attempt" class="attempt-row"><el-tag size="small" :type="attempt.status === 'success' ? 'success' : 'warning'">第 {{ attempt.attempt }} 次 {{ attempt.status === 'success' ? '完成' : '失败' }}</el-tag><span>{{ attempt.maxTokens || '—' }} Token 上限</span><span>{{ attempt.reason || '结果有效' }}</span></div></section>

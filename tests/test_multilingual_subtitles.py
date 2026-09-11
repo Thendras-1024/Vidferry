@@ -144,6 +144,18 @@ def test_google_translation_rejects_error_page_text(monkeypatch):
         backend._translate_segments([{"text": "source text"}], "zh-CN")
 
 
+def test_title_translation_accepts_unchanged_source_title(monkeypatch):
+    backend = create_backend_module()
+    source_title = "China vlog | visit 深圳shenzhen and 广州guangzhou"
+    monkeypatch.setattr(backend, "_google_translate_text", lambda *args: source_title)
+
+    translated = backend._translate_segments(
+        [{"text": source_title}], "zh-CN", allow_unchanged=True,
+    )
+
+    assert translated[0]["subtitle"] == source_title
+
+
 def test_source_title_translation_cache_rejects_error_page_text():
     backend = create_backend_module()
 

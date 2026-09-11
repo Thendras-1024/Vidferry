@@ -369,7 +369,13 @@ def _google_translate_text(text, source_language, target_language, timeout, prox
     return translated
 
 
-def _translate_segments(segments, target_language=DEFAULT_SUBTITLE_LANGUAGE, job_id="", source_language=""):
+def _translate_segments(
+    segments,
+    target_language=DEFAULT_SUBTITLE_LANGUAGE,
+    job_id="",
+    source_language="",
+    allow_unchanged=False,
+):
     target_language, language_meta = _subtitle_language_meta(target_language)
     source_language = _normalize_subtitle_source_language(source_language)
     if isinstance(segments, dict):
@@ -510,7 +516,7 @@ def _translate_segments(segments, target_language=DEFAULT_SUBTITLE_LANGUAGE, job
         if re.sub(r"\s+", " ", str(segment.get("subtitle") or "").strip()).lower()
         == re.sub(r"\s+", " ", str(segment.get("text") or "").strip()).lower()
     )
-    if total_segments and unchanged_count == total_segments:
+    if total_segments and unchanged_count == total_segments and not allow_unchanged:
         raise RuntimeError("字幕翻译失败，请检查网络或翻译服务。")
     if job_id and total_segments:
         _update_translate_progress(job_id, 45, f"{language_meta['label']}字幕处理完成 {translated_count}/{total_segments} 段")
@@ -1501,7 +1507,7 @@ def _update_translate_progress(job_id, progress, message, step="subtitle"):
     )
 
 
-def _process_subtitles(job, source_file, telemetry=None, before_burn=None, comment_future=None):
+def _process_subtitles(job, source_file, telemetry=None, before_burn=None, comment_future=None, transcript_context=None):
     processed_dir = _ensure_dir(YOUTUBE_PROCESSED_DIR)
     target_language, language_meta = _subtitle_language_meta(job.get("subtitleLanguage"))
     process_version = _normalize_process_version(job.get("processVersion"))
@@ -1575,7 +1581,14 @@ def _process_subtitles(job, source_file, telemetry=None, before_burn=None, comme
     duration = video_info.get("duration") or 0
     comment_snapshot = _resolve_comment_burn_snapshot(job, comment_future, duration)
     try:
-        segments, language, transcript_file = _get_or_create_transcript(job, source_file, work_dir)
+        if transcript_context is not None:
+            if transcript_context.get("noSpeech"):
+                raise NoSpeechDetectedError("未检测到可识别人声，已跳过字幕处理。")
+            segments = transcript_context.get("segments") or []
+            language = transcript_context.get("language") or ""
+            transcript_file = transcript_context.get("transcriptFile") or ""
+        else:
+            segments, language, transcript_file = _get_or_create_transcript(job, source_file, work_dir)
     except NoSpeechDetectedError as exc:
         if comment_snapshot.get("comments"):
             comment_event_id = start_workflow_event(job, "comment_render", f"正在烧制 {len(comment_snapshot['comments'])} 条评论")
