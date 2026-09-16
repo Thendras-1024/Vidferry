@@ -113,6 +113,35 @@ def _publish_queue_limit():
     return int(WORKFLOW_MAX_PUBLISH_JOBS) + int(WORKFLOW_MAX_PUBLISH_QUEUED_JOBS)
 
 
+def _publish_queue_capacity(owner_user_id):
+    """返回指定用户当前持久化发布队列的可用容量。"""
+    if owner_user_id is None:
+        raise PermissionError("Publish queue requires an owner.")
+    owner_limit = int(WORKFLOW_MAX_PUBLISH_JOBS) + max(1, int(WORKFLOW_MAX_PUBLISH_QUEUED_JOBS) // 2)
+    init_database_tables()
+    with _db_connect() as conn:
+        conn.row_factory = True
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) AS total FROM publish_dispatch_jobs WHERE status IN ('queued', 'running', 'waiting_existing')",
+        )
+        global_pending = int(cursor.fetchone()["total"] or 0)
+        cursor.execute(
+            "SELECT COUNT(*) AS total FROM publish_dispatch_jobs WHERE owner_user_id = %s AND status IN ('queued', 'running', 'waiting_existing')",
+            (int(owner_user_id),),
+        )
+        owner_pending = int(cursor.fetchone()["total"] or 0)
+    global_limit = _publish_queue_limit()
+    return {
+        "resource": "publish",
+        "globalLimit": global_limit,
+        "ownerLimit": owner_limit,
+        "globalPending": global_pending,
+        "ownerPending": owner_pending,
+        "available": max(0, min(global_limit - global_pending, owner_limit - owner_pending)),
+    }
+
+
 def enqueue_publish_tasks(tasks, *, source, source_ref_id="", owner_user_id=None, publish_task_id=""):
     task_list = list(tasks or [])
     if not task_list:

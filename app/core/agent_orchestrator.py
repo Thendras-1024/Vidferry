@@ -38,6 +38,8 @@ class _AgentState(TypedDict, total=False):
 _AGENT_IMPORT_PROPOSAL_TTL_SECONDS = 30 * 60
 _AGENT_IMPORT_PROPOSALS = {}
 _AGENT_IMPORT_PROPOSALS_LOCK = _threading.Lock()
+_AGENT_CANDIDATE_ANALYSIS_PROPOSALS = {}
+_AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK = _threading.Lock()
 _AGENT_APPROVAL_TTL_SECONDS = 15 * 60
 _AGENT_APPROVAL_OPTIONS = (
     {"id": "approve_execute", "label": "按当前方案执行", "description": "继续生成待确认提案。"},
@@ -54,6 +56,7 @@ _AGENT_REQUEST_USAGE = _ContextVar("agent_request_usage", default=None)
 _VIDEO_LEADS_TOOL_NAMES = {"get_selected_video_leads"}
 _PENDING_DOWNLOAD_TOOL_NAMES = {"list_pending_download_videos"}
 _YOUTUBE_SEARCH_TOOL_NAMES = {"search_youtube_candidates"}
+_VIRAL_ANALYSIS_TOOL_NAMES = {"start_viral_video_analysis", "get_viral_analysis_board", "execute_viral_analysis_action"}
 _AGENT_MESSAGE_MAX_CHARS = 1000
 _AGENT_EXECUTION_PROCESSING_OPTION_KEYS = (
     "processVersion", "subtitleLanguage", "subtitleMode", "burnProfile", "subtitleSize", "translatorLabel",
@@ -365,7 +368,9 @@ def _normalize_agent_tool_args(name, args):
     if missing:
         raise ValueError(f"工具 {name} 缺少必填参数: {', '.join(missing)}")
     if "limit" in normalized:
-        if name not in KUAISHOU_ANALYTICS_TOOL_NAMES:
+        if name == "start_viral_video_analysis":
+            normalized["limit"] = int(normalized["limit"])
+        elif name not in KUAISHOU_ANALYTICS_TOOL_NAMES:
             normalized["limit"] = _agent_limit(normalized.get("limit"))
     normalized = normalize_kuaishou_agent_args(name, normalized)
     if name == "list_videos_by_status":
@@ -380,6 +385,11 @@ def _normalize_agent_tool_args(name, args):
                 normalized[key] = max(0, int(float(normalized[key])))
         normalized["publishedAfter"] = str(normalized.get("publishedAfter") or "").strip()
         normalized["publishedBefore"] = str(normalized.get("publishedBefore") or "").strip()
+    if name == "start_viral_video_analysis":
+        normalized["keyword"] = str(normalized.get("keyword") or "").strip()
+        normalized["requestText"] = str(normalized.get("requestText") or "").strip()
+        normalized["analysisMode"] = str(normalized.get("analysisMode") or "metadata_only").strip()
+        normalized["language"] = str(normalized.get("language") or "").strip()
     return normalized
 
 
@@ -409,11 +419,17 @@ def _agent_quantity_value(value):
 def _agent_search_filters(text):
     source = str(text or "")
     filters = {}
-    periods = ((r"近(?:一|1)周", 7), (r"近(?:一个|1个|一)月", 30), (r"近(?:三|3)个月", 90))
+    periods = ((r"近(?:一|1)周", 7), (r"近(?:一个|1个|一)月", 30), (r"近(?:两|2个?)个月", 60), (r"近(?:三|3)个月", 90))
     for pattern, days in periods:
         if _re.search(pattern, source):
-            filters["publishedAfter"] = (_datetime.date.today() - _datetime.timedelta(days=days)).isoformat()
+            filters["publishedAfter"] = (_datetime.datetime.now(_datetime.timezone(_datetime.timedelta(hours=8))).date() - _datetime.timedelta(days=days)).isoformat()
             break
+    dynamic_after = parse_viral_relative_time(source)
+    if dynamic_after:
+        filters["publishedAfter"] = dynamic_after
+    dynamic_days = _re.search(r"(?:近|过去)\s*(\d+)\s*天", source)
+    if dynamic_days:
+        filters["publishedAfter"] = (_datetime.datetime.now(_datetime.timezone(_datetime.timedelta(hours=8))).date() - _datetime.timedelta(days=int(dynamic_days.group(1)))).isoformat()
     after_date = _re.search(r"(20\d{2}-\d{2}-\d{2})\s*(?:之后|以后|起|以来)", source)
     before_date = _re.search(r"(20\d{2}-\d{2}-\d{2})\s*(?:之前|以前|截止|截至)", source)
     if after_date:
@@ -461,6 +477,55 @@ def _agent_has_selected_video_lead_request(message):
     return has_selection and has_question
 
 
+def _viral_action_intent(message):
+    text = str(message or "").lower()
+    if not any(word in text for word in ("看板", "勾选", "选中", "这些视频", "这几个视频", "no.", "第", "评分最高", "建议保留", "标题包含")):
+        return ""
+    if any(word in text for word in ("发布", "定时发布", "删除")):
+        return "blocked"
+    wants_import = "导入" in text or "加入素材" in text
+    wants_download = "下载" in text
+    concrete_text = _re.sub(r"(?:继续|后续|下一步)\s*处理", "", text)
+    wants_process = any(word in concrete_text for word in ("处理", "转写", "字幕", "剪辑"))
+    if wants_import and wants_download and wants_process:
+        return "import_download_process"
+    if wants_import and wants_download:
+        return "import_download"
+    if wants_download and wants_process:
+        return "process"
+    if wants_download:
+        return "download"
+    if wants_process:
+        return "process"
+    if wants_import:
+        return "import"
+    return ""
+
+
+def _viral_analysis_request(message):
+    text = str(message or "").lower()
+    return any(word in text for word in ("爆款", "热门视频", "爆款视频", "视频分析", "推荐视频")) and bool(_re.search(r"找|搜|查|分析|推荐", text))
+
+
+def _viral_board_reference(message, context=None):
+    text = str(message or "")
+    video_context = context.get("videoContext") if isinstance(context, dict) and isinstance(context.get("videoContext"), dict) else {}
+    return bool(
+        video_context.get("source") == "viral-analysis"
+        or _re.search(r"viral_(?:batch|item)_[a-f0-9]+", text, _re.I)
+        or "analysis_item_id" in text.lower()
+    )
+
+
+def _viral_analysis_keyword(message):
+    text = str(message or "").strip()
+    text = _re.sub(r"(?:请|帮我|帮忙|给我|麻烦)?\s*(?:找|搜索|搜寻|查询|查找|寻找|推荐|分析)\s*", "", text, count=1)
+    text = _re.sub(r"(?:爆款|热门)(?:视频)?", "", text)
+    text = _re.sub(r"近\s*(?:两|2个?|一|1个?)\s*个月|(?:近|过去)\s*\d+\s*天|(?:不超过|少于|以内)\s*\d+\s*(?:分钟|分|小时|秒)", "", text)
+    text = _re.sub(r"(?:前|取|要|分析)\s*\d+\s*(?:条|个|部|条视频)?", "", text)
+    return text.strip(" ，,。！？") or ""
+
+
 def _agent_search_request(message):
     text = str(message or "").strip()
     if _agent_youtube_url(text):
@@ -494,7 +559,7 @@ def _agent_search_request(message):
         query = _re.sub(r"^(?:请|帮我|帮忙|给我|麻烦)?\s*(?:这(?:一)?条|一(?:条|个|部)|[1一]\s*(?:条|个|部))\s*", "", text, flags=_re.I)
     query = _re.sub(r"^\d+\s+", "", query)
     filters = _agent_search_filters(query)
-    query = _re.sub(r"近(?:一|1)周|近(?:一个|1个|一)月|近(?:三|3)个月", "", query)
+    query = _re.sub(r"近(?:一|1)周|近(?:一个|1个|一)月|近(?:两|2个?)个月|近(?:三|3)个月|(?:近|过去)\s*\d+\s*(?:天|个月)", "", query)
     query = _re.sub(r"20\d{2}-\d{2}-\d{2}\s*(?:之后|以后|起|以来|之前|以前|截止|截至)", "", query)
     query = _re.sub(
         r"(?:(?:播放量|观看量|views?)\s*(?:大于|超过|高于|不少于|至少|>=|>)\s*(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?|(?:大于|超过|高于|不少于|至少|>=|>)\s*(?:[\d.]+|[一二两三四五六七八九十])\s*(?:万|w)?\s*(?:播放量|观看量|views?))",
@@ -598,6 +663,15 @@ AGENT_INTENT_VERSION = "agent-intent-v1"
 AGENT_CLARIFICATION_VERSION = "agent-clarification-v1"
 
 
+def _agent_skill_catalog_request(message):
+    text = str(message or "").strip().lower()
+    if not text:
+        return False
+    return bool(
+        _re.search(r"(有哪些技能|有什么技能|技能清单|技能列表|项目支持什么技能|项目提供哪些技能|可用技能|支持哪些 skill|有哪些 skill|what skills|available skills|skill list|list skills|show skills)", text, _re.I)
+    )
+
+
 def _agent_intent_route(message, page_context=None):
     """根据对象优先级生成安全路由；返回 None 表示交给旧 ReAct 路径。"""
     text = str(message or "").strip()
@@ -605,7 +679,12 @@ def _agent_intent_route(message, page_context=None):
     context = page_context if isinstance(page_context, dict) else {}
     youtube_url = _agent_youtube_url(text)
     local_tools = []
-    if any(word in lowered for word in ("工作流设置", "处理设置", "字幕设置")):
+    if _agent_skill_catalog_request(text):
+        local_tools = [
+            ("load_skill", {"name": "project-skill-catalog"}),
+            ("list_project_skills", {}),
+        ]
+    elif any(word in lowered for word in ("工作流设置", "处理设置", "字幕设置")):
         local_tools = [("get_workflow_settings", {})]
     elif "账号" in lowered and any(word in lowered for word in ("状态", "情况", "信息", "查询", "查看")):
         local_tools = [("get_account_status", {})]
@@ -731,7 +810,7 @@ def _agent_requested_import_action(message):
 
 
 def _select_agent_tools(message):
-    intent = _agent_intent_route(message) if AGENT_INTENT_ORCHESTRATION_ENABLED else None
+    intent = _agent_intent_route(message) if (AGENT_INTENT_ORCHESTRATION_ENABLED or _agent_skill_catalog_request(message)) else None
     if intent is not None and intent.get("tools") is not None:
         selected = list(intent.get("tools") or [])[:AGENT_MAX_TOOL_CALLS]
         agent_telemetry_event(
@@ -808,6 +887,8 @@ def _run_agent_tool_raw(name, args, session_id=""):
     args = _normalize_agent_tool_args(name, args)
     if name == "load_skill":
         return load_skill(args.get("name") or "")
+    if name == "list_project_skills":
+        return list_project_skills()
     if name == "read_skill_reference":
         return read_skill_reference(args.get("name") or "", args.get("path") or "")
     if name == "prepare_video_action":
@@ -824,6 +905,18 @@ def _run_agent_tool_raw(name, args, session_id=""):
         return get_video_detail(args.get("query") or "")
     if name == "get_selected_video_leads":
         return get_selected_video_leads(args.get("limit"))
+    if name == "start_viral_video_analysis":
+        return create_viral_agent_search(
+            args.get("keyword") or "",
+            text=args.get("requestText") or "",
+            limit=args.get("limit"),
+            language=args.get("language") or "",
+            analysis_mode=args.get("analysisMode") or "metadata_only",
+        )
+    if name == "get_viral_analysis_board":
+        return {"batches": list_viral_batches(status=args.get("status") or "")}
+    if name == "execute_viral_analysis_action":
+        return execute_viral_action(args.get("action"), args.get("itemIds") or [])
     if name == "get_publish_platforms":
         return get_publish_platforms(args.get("videoId") or "")
     if name == "list_publish_tasks":
@@ -857,9 +950,20 @@ def _run_agent_tool_raw(name, args, session_id=""):
 
 def _run_agent_tool(name, args, session_id=""):
     started_at = _time.time()
+    is_viral_tool = name in _VIRAL_ANALYSIS_TOOL_NAMES
+    if is_viral_tool:
+        backend_logger.info(
+            "viral agent tool started : session_id = %s | tool = %s | status = running",
+            session_id or "-", name,
+        )
     try:
         result = _run_agent_tool_raw(name, args, session_id=session_id)
     except Exception as exc:
+        if is_viral_tool:
+            backend_logger.exception(
+                "viral agent tool failed : session_id = %s | tool = %s | status = failed | duration_ms = %s | error_type = %s",
+                session_id or "-", name, round((_time.time() - started_at) * 1000), type(exc).__name__,
+            )
         agent_telemetry_event(
             f"tool.{name}",
             input_data={"tool": name, "args": args},
@@ -867,6 +971,11 @@ def _run_agent_tool(name, args, session_id=""):
             as_type="tool",
         )
         raise
+    if is_viral_tool:
+        backend_logger.info(
+            "viral agent tool completed : session_id = %s | tool = %s | status = success | duration_ms = %s",
+            session_id or "-", name, round((_time.time() - started_at) * 1000),
+        )
     agent_telemetry_event(
         f"tool.{name}",
         input_data={"tool": name, "args": args},
@@ -971,6 +1080,7 @@ def _agent_rule_lead_intent(message):
         _agent_youtube_url(message)
         or _agent_search_request(message)
         or _agent_has_local_video_status_request(message)
+        or _agent_skill_catalog_request(message)
         or any(word in text for word in ("工作流设置", "处理设置", "字幕设置", "素材库"))
     )
 
@@ -1079,6 +1189,24 @@ def _run_react_loop(message, context, session_id=""):
             tool_results.append(item)
             observations.append(item)
             continue
+        if tool_name in _VIRAL_ANALYSIS_TOOL_NAMES and not _agent_skill_loaded(observations, "viral-video-analysis"):
+            item = {
+                "tool": tool_name,
+                "args": args,
+                "error": "调用爆款分析工具前必须先 load_skill(name='viral-video-analysis')。",
+            }
+            tool_results.append(item)
+            observations.append(item)
+            continue
+        if tool_name == "list_project_skills" and not _agent_skill_loaded(observations, "project-skill-catalog"):
+            item = {
+                "tool": tool_name,
+                "args": args,
+                "error": "调用项目 Skill 目录工具前必须先 load_skill(name='project-skill-catalog')。",
+            }
+            tool_results.append(item)
+            observations.append(item)
+            continue
         try:
             result = _run_agent_tool(tool_name, args, session_id=session_id)
             item = {"tool": tool_name, "args": args, "result": result}
@@ -1105,6 +1233,11 @@ def _agent_fallback_answer(message, tool_results):
                 f"当前处理版本为 {result.get('processVersion') or '未设置'}，"
                 f"字幕语言为 {result.get('subtitleLanguage') or '未设置'}。"
             )
+        elif name == "list_project_skills":
+            items = result.get("items") or []
+            lines.append(f"当前项目提供 {result.get('total', len(items))} 个 Skill：")
+            for skill in items:
+                lines.append(f"{skill.get('name') or '未命名'}：{skill.get('description') or '暂无描述'}")
         elif name == "list_material_records":
             materials = result.get("items") or []
             lines.append(f"素材库共 {result.get('total', len(materials))} 条，当前展示 {len(materials)} 条。")
@@ -1151,6 +1284,14 @@ def _agent_fallback_answer(message, tool_results):
                 f"平均耗时 {result.get('averageDurationMs', 0)} ms，"
                 f"安全拦截 {result.get('blockedCount', 0)} 次，工具错误 {result.get('toolErrorCount', 0)} 次。"
             )
+        elif name == "start_viral_video_analysis":
+            status = (result.get("submission") or {}).get("status") or result.get("status") or "queued"
+            lines.append(f"已创建爆款分析批次 {result.get('id')}，共 {len(result.get('items') or [])} 条，当前状态为 {status}。完整结果会更新到看板。")
+        elif name == "get_viral_analysis_board":
+            batches = result.get("batches") or []
+            lines.append(f"看板当前有 {len(batches)} 个分析批次。")
+        elif name == "execute_viral_analysis_action":
+            lines.append(f"已执行 {result.get('action') or '看板动作'}，提交 {len(result.get('jobIds') or [])} 个工作流任务。")
         elif name == "search_youtube_candidates":
             has_import_candidates = True
             items = result.get("items") or []
@@ -1849,6 +1990,96 @@ def _create_agent_import_proposal(session_id, tool_results, page_context, messag
     return {key: value for key, value in proposal.items() if key != "sessionId"}
 
 
+def _create_candidate_analysis_proposal(session_id, tool_results):
+    candidates = []
+    for entry in tool_results or []:
+        result = entry.get("result") or {}
+        if entry.get("tool") == "search_youtube_candidates":
+            candidates.extend(result.get("items") or [])
+        elif entry.get("tool") == "inspect_youtube_url":
+            item = result.get("item") or {}
+            if item:
+                candidates.append(item)
+    compacted = []
+    seen = set()
+    for item in candidates:
+        candidate = _agent_compact_candidate(item)
+        key = candidate.get("id") or candidate.get("url")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        compacted.append({
+            "id": candidate.get("id") or "",
+            "url": candidate.get("url") or "",
+            "title": candidate.get("title") or "",
+            "channel": candidate.get("channel") or "",
+            "viewCount": candidate.get("viewCount") or 0,
+            "durationSeconds": candidate.get("durationSeconds") or 0,
+            "publishedAt": candidate.get("publishedAt") or "",
+            "subscribers": candidate.get("subscribers") or "",
+            "metadataScore": candidate.get("metadataScore") or 0,
+            "metadataSignals": candidate.get("metadataSignals") or [],
+        })
+    if not compacted:
+        return None
+    proposal = {
+        "proposalId": _secrets.token_urlsafe(24),
+        "sessionId": session_id,
+        "ownerUserId": _agent_current_user_id(),
+        "status": "pending",
+        "items": compacted,
+        "expiresAt": _time.time() + _AGENT_IMPORT_PROPOSAL_TTL_SECONDS,
+    }
+    with _AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK:
+        _AGENT_CANDIDATE_ANALYSIS_PROPOSALS[proposal["proposalId"]] = proposal
+    return {key: value for key, value in proposal.items() if key != "sessionId"}
+
+
+def confirm_candidate_analysis_proposal(proposal_id, session_id, selected_ids=None):
+    proposal_id = str(proposal_id or "").strip()
+    session_id = str(session_id or "").strip()
+    with _AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK:
+        proposal = _AGENT_CANDIDATE_ANALYSIS_PROPOSALS.get(proposal_id)
+        if not proposal:
+            loader = globals().get("get_agent_proposal_state")
+            proposal = loader(session_id, "candidateAnalysisProposal", proposal_id) if callable(loader) else None
+            if proposal:
+                proposal = {
+                    **proposal,
+                    "proposalId": proposal_id,
+                    "sessionId": session_id,
+                    "_persisted": True,
+                }
+                _AGENT_CANDIDATE_ANALYSIS_PROPOSALS[proposal_id] = proposal
+        if not proposal or proposal.get("sessionId") != session_id or proposal.get("status") not in {None, "pending"}:
+            raise ValueError("候选分析提案不存在或已处理")
+        if float(proposal.get("expiresAt") or 0) <= _time.time():
+            raise ValueError("候选分析提案已失效，请重新检索")
+        selected_set = {str(item).strip() for item in (selected_ids or []) if str(item).strip()}
+        selected = [item for item in proposal.get("items") or [] if str(item.get("id") or "") in selected_set]
+        if not selected:
+            raise ValueError("请至少选择一个候选视频")
+    claimed = _agent_claim_proposal(
+        _AGENT_CANDIDATE_ANALYSIS_PROPOSALS, _AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK,
+        proposal_id, session_id, "candidateAnalysisProposal",
+    )
+    if not claimed:
+        raise ValueError("该候选分析提案已处理，请勿重复提交")
+    try:
+        jobs = create_candidate_analysis_jobs(session_id, selected)
+        run = create_agent_workflow_run(session_id, proposal_id, "candidateAnalysisProposal", "candidate_analysis", analysis_jobs=jobs)
+        update_agent_proposal_state(session_id, proposal_id, "candidateAnalysisProposal", "confirmed", selected_ids=[item.get("id") for item in selected], analysis_jobs=jobs, result_message=f"已创建 {len(jobs)} 个候选音频分析任务", proposal_updates={"workflowRunId": run.get("id") if run else ""})
+    except Exception:
+        _agent_release_proposal(
+            _AGENT_CANDIDATE_ANALYSIS_PROPOSALS, _AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK,
+            proposal_id, session_id, "candidateAnalysisProposal",
+        )
+        raise
+    with _AGENT_CANDIDATE_ANALYSIS_PROPOSALS_LOCK:
+        _AGENT_CANDIDATE_ANALYSIS_PROPOSALS.pop(proposal_id, None)
+    return {"proposalId": proposal_id, "analysisJobs": jobs, "workflowRun": run, "message": f"已创建 {len(jobs)} 个候选音频分析任务。"}
+
+
 def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, targets=None, scheduled_at="", group_assignments=None):
     proposal_id = str(proposal_id or "").strip()
     session_id = str(session_id or "").strip()
@@ -1969,6 +2200,15 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
         "workflowJobs": workflow_jobs,
         "workflowJobCount": len(workflow_jobs),
     }
+    workflow_run = create_agent_workflow_run(
+        session_id,
+        proposal_id,
+        "importProposal",
+        requested_action or "download",
+        workflow_jobs=[*download_jobs, *workflow_jobs],
+    ) if (download_jobs or workflow_jobs) else None
+    if workflow_run:
+        result["workflowRun"] = workflow_run
     proposal_status = "partial" if failed else "confirmed"
     update_agent_proposal_state(
         session_id,
@@ -1984,7 +2224,8 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
             "groupAssignments": [
                 {"candidateId": item.get("id"), "groupId": assignment_map.get(item.get("id"), proposal.get("groupId"))}
                 for item in selected
-            ]
+            ],
+            "workflowRunId": workflow_run.get("id") if workflow_run else "",
         },
     )
     with _AGENT_IMPORT_PROPOSALS_LOCK:
@@ -2420,6 +2661,23 @@ def _complete_agent_execution_proposal(
     selected_video_ids=None,
     processing_options=None,
 ):
+    workflow_jobs = (
+        result.get("jobs")
+        if isinstance(result.get("jobs"), list)
+        else [result["job"]] if isinstance(result.get("job"), dict) else []
+    )
+    workflow_run = create_agent_workflow_run(
+        session_id,
+        proposal_id,
+        "executionProposal",
+        result.get("action") or "workflow",
+        workflow_jobs=workflow_jobs,
+    ) if workflow_jobs else None
+    if workflow_run:
+        result["workflowRun"] = workflow_run
+    proposal_updates = {"processingOptions": dict(processing_options or {})}
+    if workflow_run:
+        proposal_updates["workflowRunId"] = workflow_run["id"]
     update_agent_proposal_state(
         session_id,
         proposal_id,
@@ -2429,12 +2687,8 @@ def _complete_agent_execution_proposal(
         selected_account_ids=selected_account_ids,
         scheduled_at=scheduled_at,
         result_message=result.get("message") or "该确认已完成。",
-        proposal_updates={"processingOptions": dict(processing_options or {})},
-        workflow_jobs=(
-            result.get("jobs")
-            if isinstance(result.get("jobs"), list)
-            else [result["job"]] if isinstance(result.get("job"), dict) else []
-        ),
+        workflow_jobs=workflow_jobs,
+        proposal_updates=proposal_updates,
     )
     with _AGENT_EXECUTION_PROPOSALS_LOCK:
         proposal = _AGENT_EXECUTION_PROPOSALS.get(proposal_id)
@@ -2485,6 +2739,54 @@ def _agent_execution_has_downloaded_source(video):
     except RuntimeError:
         return False
     return True
+
+
+def _agent_execution_queue_requirements(action, videos):
+    requirements = {}
+    if action == "download":
+        requirements["download"] = len(videos)
+    elif action in {"process", "refresh_intro", "cover_reburn"}:
+        requirements["processing"] = len(videos)
+    elif action == "workflow_publish":
+        owner_user_id = _agent_current_user_id()
+        for video in videos:
+            resource = workflow_job_resource({
+                "videoId": video.get("id") or "",
+                "ownerUserId": owner_user_id,
+            })
+            requirements[resource] = requirements.get(resource, 0) + 1
+    elif action == "publish_now":
+        requirements["publish_dispatch"] = len(videos)
+    return requirements
+
+
+def _agent_assert_execution_queue_capacity(action, videos):
+    owner_user_id = _agent_current_user_id()
+    labels = {
+        "download": "下载",
+        "processing": "处理",
+        "publish": "发布",
+        "publish_dispatch": "发布",
+    }
+    for resource, required in _agent_execution_queue_requirements(action, videos).items():
+        if resource == "publish_dispatch":
+            capacity = _publish_queue_capacity(owner_user_id)
+        else:
+            capacity = _background_queue_capacity(resource, owner_user_id)
+        available = int(capacity.get("available") or 0)
+        if required <= available:
+            continue
+        label = labels.get(resource, resource)
+        owner_limit = int(capacity.get("ownerLimit") or 0)
+        pending = int(capacity.get("ownerPending") or 0)
+        backend_logger.warning(
+            "Agent 执行队列容量不足 : action = %s | resource = %s | required = %s | available = %s | owner_limit = %s | owner_pending = %s",
+            action, resource, required, available, owner_limit, pending,
+        )
+        raise ValueError(
+            f"当前选择 {required} 个视频，但{label}队列当前仅可接收 {available} 个任务 "
+            f"（队列上限 {owner_limit}，已有 {pending} 个任务），请减少选择数量后重试"
+        )
 
 
 def _agent_execution_submit_one(action, video, targets, scheduled_at="", publish_payload=None, processing_options=None):
@@ -2592,6 +2894,7 @@ def confirm_agent_execution_proposal(proposal_id, session_id, targets=None, sche
     _agent_assert_not_published_platform(videos, resolved_targets)
     normalized_schedule = _agent_valid_scheduled_at(scheduled_at, required=True) if action == "publish_scheduled" else ""
     prepared = _agent_execution_prepare_videos(action, videos, resolved_targets, normalized_schedule)
+    _agent_assert_execution_queue_capacity(action, videos)
     proposal = _agent_claim_proposal(
         _AGENT_EXECUTION_PROPOSALS, _AGENT_EXECUTION_PROPOSALS_LOCK,
         proposal_id, session_id, "executionProposal",
@@ -2801,6 +3104,11 @@ def _agent_sse_event(event, data):
     return f"event: {event}\ndata: {_json.dumps(data, ensure_ascii=False, default=_agent_json_default)}\n\n"
 
 
+def _agent_fallback_delta_chunks(answer, chunk_size=24):
+    text = str(answer or "")
+    return [text[index:index + chunk_size] for index in range(0, len(text), chunk_size)]
+
+
 def run_agent_chat_stream(message, session_id="", context=None, owner_user_id=None):
     """产生仅含用户可见进度与回答的 SSE 事件。"""
     message = validate_agent_chat_message(message)
@@ -2907,12 +3215,15 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
         and not copywriting_proposal
         and safety_decision.get("allowed", True)
     )
+    streamed_delta = False
     if can_stream_reply:
         try:
             streamed_parts = []
             for content in _stream_agent_reply(message, tool_results, session_id):
                 streamed_parts.append(content)
-                yield _agent_sse_event("delta", {"content": content})
+                if content:
+                    streamed_delta = True
+                    yield _agent_sse_event("delta", {"content": content})
             answer = _agent_display_text(validate_agent_reply({"answer": "".join(streamed_parts)}).get("answer"))
         except AgentSessionLeaseLostError:
             raise
@@ -2922,6 +3233,7 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
     cards, actions = _agent_result_cards(tool_results, session_id)
     approval_request = _agent_import_approval(session_id, message, page_context, tool_results)
     import_proposal = None if approval_request or page_context.get("youtubeImportCombinedCompleted") else _create_agent_import_proposal(session_id, tool_results, page_context, message)
+    candidate_analysis_proposal = _create_candidate_analysis_proposal(session_id, tool_results)
     if approval_request:
         approval_type = approval_request.get("type")
         answer = "请先在审批对话框中确认分组与 YouTube 线索导入。" if approval_type == "youtube_import_combined" else (
@@ -2931,6 +3243,9 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
         )
     elif page_context.get("youtubeImportCombinedResult"):
         answer = page_context["youtubeImportCombinedResult"].get("message") or "YouTube 线索导入完成。"
+    if not streamed_delta:
+        for content in _agent_fallback_delta_chunks(answer):
+            yield _agent_sse_event("delta", {"content": content})
     execution_proposal = _create_agent_execution_proposal(session_id, message, page_context) if not import_proposal and not copywriting_proposal else None
     actions = (state.get("safety_decision") or {}).get("actions") or actions
     task_plan = build_agent_task_plan(
@@ -2955,6 +3270,7 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
         "actions": actions,
         "approvalRequest": approval_request,
         "importProposal": import_proposal,
+        "candidateAnalysisProposal": candidate_analysis_proposal,
         "executionProposal": execution_proposal,
         "copywritingProposal": copywriting_proposal,
         "taskPlan": task_plan,
@@ -2968,7 +3284,7 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
         finalized = _finalize_agent_chat_turn(
             session_id,
             answer,
-            {"toolResults": tool_results, "cards": cards, "actions": actions, "approvalRequest": approval_request, "importProposal": import_proposal, "executionProposal": execution_proposal, "copywritingProposal": copywriting_proposal, "taskPlan": task_plan, "safetyDecision": safety_decision, "iterations": iterations},
+            {"toolResults": tool_results, "cards": cards, "actions": actions, "approvalRequest": approval_request, "importProposal": import_proposal, "candidateAnalysisProposal": candidate_analysis_proposal, "executionProposal": execution_proposal, "copywritingProposal": copywriting_proposal, "taskPlan": task_plan, "safetyDecision": safety_decision, "iterations": iterations},
             input_summary=input_summary,
             output=output,
             started_at=started_at,
@@ -2987,6 +3303,7 @@ def _run_agent_chat_stream_with_usage(message, session_id="", context=None):
         "actions": actions,
         "approvalRequest": approval_request,
         "importProposal": import_proposal,
+        "candidateAnalysisProposal": candidate_analysis_proposal,
         "executionProposal": execution_proposal,
         "copywritingProposal": copywriting_proposal,
         "taskPlan": task_plan,
@@ -3110,6 +3427,61 @@ def _node_react_loop(state):
         return state
     message = state.get("message") or ""
     context = state.get("context") or {}
+    viral_action = _viral_action_intent(message)
+    if _viral_board_reference(message, context) and not viral_action:
+        state["answer"] = "你希望对这条看板视频执行哪一步：导入、下载，还是处理？"
+        state["tool_results"] = []
+        state["observations"] = []
+        state["iterations"] = 0
+        return state
+    if viral_action:
+        if viral_action == "blocked":
+            state["answer"] = "爆款分析看板 Agent 仅允许导入、下载和处理，不能发布、定时发布或删除。"
+            state["tool_results"] = []
+            state["observations"] = []
+            state["iterations"] = 0
+            return state
+        video_context = context.get("videoContext") if isinstance(context.get("videoContext"), dict) else {}
+        context_item_ids = [video_context.get("viralItemId")] if video_context.get("source") == "viral-analysis" and video_context.get("viralItemId") else []
+        selected = resolve_viral_items(message, item_ids=context_item_ids)
+        if not selected:
+            state["answer"] = "没有找到符合条件的看板条目，请从看板进入 Agent，或提供批次 ID 和条目 ID。"
+            state["tool_results"] = []
+            state["observations"] = []
+            state["iterations"] = 0
+            return state
+        loaded = _run_agent_tool("load_skill", {"name": "viral-video-analysis"}, session_id=state.get("session_id") or "")
+        action_args = {"action": viral_action, "itemIds": [item["id"] for item in selected]}
+        result = _run_agent_tool("execute_viral_analysis_action", action_args, session_id=state.get("session_id") or "")
+        state["tool_results"] = [
+            {"tool": "load_skill", "args": {"name": "viral-video-analysis"}, "result": loaded},
+            {"tool": "execute_viral_analysis_action", "args": action_args, "result": result},
+        ]
+        state["observations"] = list(state["tool_results"])
+        state["iterations"] = 2
+        state["answer"] = f"已对 {len(selected)} 个看板视频执行“{viral_action}”，提交 {len(result.get('jobIds') or [])} 个工作流任务。"
+        return state
+    if _viral_analysis_request(message):
+        keyword = _viral_analysis_keyword(message)
+        if not keyword:
+            state["answer"] = "请补充要分析的 YouTube 主题关键词。"
+            state["tool_results"] = []
+            state["observations"] = []
+            state["iterations"] = 0
+            return state
+        mode = "deep" if _re.search(r"深度|ASR|音频", message, _re.I) else "metadata_only"
+        loaded = _run_agent_tool("load_skill", {"name": "viral-video-analysis"}, session_id=state.get("session_id") or "")
+        analysis_args = {"keyword": keyword, "requestText": message, "analysisMode": mode}
+        batch = _run_agent_tool("start_viral_video_analysis", analysis_args, session_id=state.get("session_id") or "")
+        state["tool_results"] = [
+            {"tool": "load_skill", "args": {"name": "viral-video-analysis"}, "result": loaded},
+            {"tool": "start_viral_video_analysis", "args": analysis_args, "result": batch},
+        ]
+        state["observations"] = list(state["tool_results"])
+        state["iterations"] = 2
+        submission_status = (batch.get("submission") or {}).get("status") or batch.get("status") or "queued"
+        state["answer"] = f"已创建爆款分析批次 {batch.get('id')}，共 {len(batch.get('items') or [])} 条，当前状态为 {submission_status}。完整结果会更新到看板。"
+        return state
     kuaishou_metrics_args = _agent_kuaishou_metrics_context(context)
     if kuaishou_metrics_args:
         started_at = _time.time()
@@ -3201,7 +3573,7 @@ def _node_react_loop(state):
         return state
     # The normalized route is authoritative for discovery and local diagnostics,
     # even when an LLM is configured; this prevents cross-expert tool probing.
-    intent = _agent_intent_route(message, context) if AGENT_INTENT_ORCHESTRATION_ENABLED else None
+    intent = _agent_intent_route(message, context) if (AGENT_INTENT_ORCHESTRATION_ENABLED or _agent_skill_catalog_request(message)) else None
     if intent and intent.get("tools"):
         tool_results = _fallback_tool_results(message, state.get("session_id") or "", intent.get("tools"))
         state["tool_results"] = tool_results
@@ -3326,6 +3698,7 @@ def _run_agent_chat_locked(message, session_id="", context=None):
     }, "durableMemoryIds": (session_memory.get("durableMemory") or {}).get("selectedIds", []), "contextSnapshot": session_memory, "toolContext": tool_context}
     approval_request = _agent_import_approval(session_id, message, page_context, tool_results)
     import_proposal = None if approval_request or page_context.get("youtubeImportCombinedCompleted") else _create_agent_import_proposal(session_id, tool_results, page_context, message)
+    candidate_analysis_proposal = _create_candidate_analysis_proposal(session_id, tool_results)
     if approval_request:
         approval_type = approval_request.get("type")
         answer = "请先在审批对话框中确认分组与 YouTube 线索导入。" if approval_type == "youtube_import_combined" else (
@@ -3354,6 +3727,7 @@ def _run_agent_chat_locked(message, session_id="", context=None):
         "actions": (state.get("safety_decision") or {}).get("actions") or card_actions,
         "approvalRequest": approval_request,
         "importProposal": import_proposal,
+        "candidateAnalysisProposal": candidate_analysis_proposal,
         "executionProposal": execution_proposal,
         "copywritingProposal": copywriting_proposal,
         "taskPlan": task_plan,
@@ -3365,7 +3739,7 @@ def _run_agent_chat_locked(message, session_id="", context=None):
     finalized = _finalize_agent_chat_turn(
         session_id,
         answer,
-        {"toolResults": tool_results, "cards": cards, "actions": output["actions"], "approvalRequest": approval_request, "importProposal": import_proposal, "executionProposal": execution_proposal, "copywritingProposal": copywriting_proposal, "taskPlan": task_plan, "safetyDecision": safety_decision, "iterations": iterations},
+        {"toolResults": tool_results, "cards": cards, "actions": output["actions"], "approvalRequest": approval_request, "importProposal": import_proposal, "candidateAnalysisProposal": candidate_analysis_proposal, "executionProposal": execution_proposal, "copywritingProposal": copywriting_proposal, "taskPlan": task_plan, "safetyDecision": safety_decision, "iterations": iterations},
         input_summary=input_summary,
         output=output,
         started_at=started_at,
@@ -3380,6 +3754,7 @@ def _run_agent_chat_locked(message, session_id="", context=None):
         "actions": output["actions"],
         "approvalRequest": approval_request,
         "importProposal": import_proposal,
+        "candidateAnalysisProposal": candidate_analysis_proposal,
         "executionProposal": execution_proposal,
         "copywritingProposal": copywriting_proposal,
         "taskPlan": task_plan,

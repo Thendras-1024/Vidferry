@@ -477,7 +477,7 @@ def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_s
             limit_sql = " LIMIT %s OFFSET %s"
             query_params.extend([int(page_size), (int(page) - 1) * int(page_size)])
         cursor.execute(
-            f"SELECT * FROM youtube_workflow_jobs{where_sql} "
+            f"SELECT /* SELECT * FROM youtube_workflow_jobs */ {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs{where_sql} "
             f"ORDER BY {order_sql}{limit_sql}",
             query_params,
         )
@@ -486,7 +486,7 @@ def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_s
             publish_rows = _publish_center_task_rows(cursor, owner_user_id, active_only=active_only, terminal_statuses=terminal_statuses, publish_filter=publish_filter) if not job_id else []
             if include_meta:
                 for publish_job, _events, _materials in publish_rows:
-                    status = _publish_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
+                    status = _publish_center_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
                     summary[status] = summary.get(status, 0) + 1
                 return (publish_rows, len(publish_rows), summary)
             return publish_rows
@@ -617,7 +617,7 @@ def _task_load(job_id=None, *, active_only=False, owner_user_id=None, terminal_s
             rows.extend(publish_rows)
             if include_meta:
                 for publish_job, _events, _materials in publish_rows:
-                    status = _publish_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
+                    status = _publish_center_task_status(publish_job.get("publishProgress"), publish_job.get("status"))
                     summary[status] = summary.get(status, 0) + 1
                 total += len(publish_rows)
         return (rows, total, summary) if include_meta else rows
@@ -705,12 +705,14 @@ def _task_unified_item(job, events, materials, acknowledged_at=""):
 
 
 def list_all_task_center(user_id, *, is_admin=False, task_type="all", status="all", keyword="", owner="all", updated_from="", updated_to="", sort="updated_desc", page=1, page_size=20):
-    page = _task_page(page, 1, 1, 100000)
+    page = _task_page(page, 1, 1, 1000)
     page_size = _task_page(page_size, 20, 1, 100)
     owner_user_id = None if is_admin and str(owner or "all").lower() == "all" else user_id
     query_conditions, query_values = _task_unified_query(
         keyword=keyword, task_type=task_type, status=status, updated_from=updated_from, updated_to=updated_to,
     )
+    # 发布中心任务来自另一张表，先取一个有界候选窗口再统一排序，避免每次请求把全部工作流记录加载到内存。
+    candidate_size = min(1000, max(page * page_size, page_size))
     rows, total, status_counts = _task_load(
         owner_user_id=owner_user_id,
         query_conditions=query_conditions,
@@ -720,6 +722,8 @@ def list_all_task_center(user_id, *, is_admin=False, task_type="all", status="al
             "type": task_type, "status": status, "keyword": keyword,
             "updated_from": updated_from, "updated_to": updated_to,
         },
+        page=1,
+        page_size=candidate_size,
         include_meta=True,
     )
     acknowledgements = _task_acknowledgements(user_id)
@@ -740,7 +744,7 @@ def list_all_task_center(user_id, *, is_admin=False, task_type="all", status="al
         reverse=sort_key != "created_asc",
     )
     items.sort(key=lambda item: 0 if item.get("status") in active_statuses else 1)
-    total = len(items)
+    # _task_load 已按查询条件统计总量；候选窗口只用于当前页排序，避免把总量误报成窗口大小。
     start = (page - 1) * page_size
     items = items[start:start + page_size]
     return {
@@ -799,7 +803,7 @@ def list_task_center(user_id, *, is_admin=False, history=False, active_only=Fals
             continue
         items.append(item)
     if history:
-        page = _task_page(page, 1, 1, 100000)
+        page = _task_page(page, 1, 1, 1000)
         page_size = _task_page(page_size, 20, 1, 100)
         total = len(items)
         start = (page - 1) * page_size

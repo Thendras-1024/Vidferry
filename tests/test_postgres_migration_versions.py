@@ -17,6 +17,14 @@ def test_candidate_analysis_repair_migration_is_after_merged_stream():
     assert "CREATE TABLE IF NOT EXISTS candidate_analysis_jobs" in migration.read_text(encoding="utf-8")
 
 
+def test_agent_workflow_migration_adds_control_to_all_supported_jobs():
+    content = Path("app/db/migrations/postgresql/V045__agent_workflow_state_machine.sql").read_text(encoding="utf-8")
+
+    assert "ALTER TABLE youtube_workflow_jobs" in content
+    assert "ALTER TABLE candidate_analysis_jobs" in content
+    assert content.count("ADD COLUMN IF NOT EXISTS control_state") == 2
+
+
 def test_phone_auto_registration_migration_adds_profile_and_challenge_fields():
     migration = Path("app/db/migrations/postgresql/V032__phone_auto_registration.sql")
 

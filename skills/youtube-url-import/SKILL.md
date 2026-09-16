@@ -1,6 +1,6 @@
 ---
 name: youtube-url-import
-description: 当用户提供 YouTube 视频 URL 并要求导入线索列表、下载或处理时使用；只处理 URL，不用于按关键词搜索新候选，也不用于查询已导入但未下载的视频。
+description: 当用户提供 YouTube 视频 URL 并明确要求导入线索列表时使用；单独的下载、处理或发布请求使用对应工作流。
 ---
 
 # YouTube URL 导入

@@ -1,5 +1,5 @@
 <template>
-  <section v-if="taskPlan?.steps?.length" class="agent-task-plan" :class="`is-${taskPlan.status || 'running'}`">
+  <section v-if="visible && taskPlan?.steps?.length" class="agent-task-plan" :class="`is-${taskPlan.status || 'running'}`">
     <div class="agent-task-plan-header">
       <strong>{{ taskPlan.title || '任务计划' }}</strong>
       <el-tag size="small" effect="plain" :type="planTagType">{{ planStatusLabel }}</el-tag>
@@ -20,7 +20,8 @@
 import { computed } from 'vue'
 
 const props = defineProps({
-  taskPlan: { type: Object, default: null }
+  taskPlan: { type: Object, default: null },
+  visible: { type: Boolean, default: true }
 })
 
 const planStatusLabel = computed(() => {

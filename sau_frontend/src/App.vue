@@ -20,6 +20,9 @@
               <el-menu-item index="/youtube-research">
                 <el-icon><Search /></el-icon><span>视频采集与处理</span>
               </el-menu-item>
+              <el-menu-item index="/viral-analysis">
+                <el-icon><TrendCharts /></el-icon><span>爆款视频分析</span>
+              </el-menu-item>
               <el-menu-item index="/short-video-studio">
                 <el-icon><VideoPlay /></el-icon><span>短视频拼接</span>
               </el-menu-item>
@@ -373,7 +376,7 @@ import { ElNotification } from 'element-plus'
 import {
   HomeFilled, User, DataAnalysis, ArrowDown,
   Fold, Picture, Upload, Search, Bell, Setting, ChatDotRound, DocumentCopy, Loading, Plus, RefreshRight, Clock, Delete, DocumentChecked, Cpu, Moon, Sunny,
-  MoreFilled, Top, Promotion, VideoPlay, CollectionTag
+  MoreFilled, Top, Promotion, VideoPlay, CollectionTag, TrendCharts
 } from '@element-plus/icons-vue'
 import { accountApi } from '@/api/account'
 import { commonApi } from '@/api/common'

@@ -76,7 +76,6 @@ const retryDialogVisible = ref(false)
 const retryTask = ref(null)
 const items = ref([])
 const summary = ref({ activeCount: 0, waitingCount: 0, completedCount: 0, abnormalCount: 0, badgeCount: 0 })
-let pollTimer = null
 const formatTime = value => {
   if (!value) return '时间未知'
   return formatBeijingTime(value, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -150,12 +149,10 @@ const handleFocus = () => { void refresh() }
 
 onMounted(() => {
   void refresh()
-  pollTimer = window.setInterval(() => { void refresh() }, 5000)
   window.addEventListener('focus', handleFocus)
 })
 
 onBeforeUnmount(() => {
-  if (pollTimer) window.clearInterval(pollTimer)
   window.removeEventListener('focus', handleFocus)
 })
 </script>

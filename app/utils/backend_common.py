@@ -71,6 +71,7 @@ _workflow_executor_limits = {
     "analysis": (WORKFLOW_MAX_ANALYSIS_JOBS, WORKFLOW_MAX_ANALYSIS_QUEUED_JOBS),
     "comment": (WORKFLOW_MAX_COMMENT_JOBS, WORKFLOW_MAX_COMMENT_QUEUED_JOBS),
     "candidate_analysis": (CANDIDATE_ANALYSIS_MAX_JOBS, CANDIDATE_ANALYSIS_MAX_QUEUED_JOBS),
+    "viral_analysis": (CANDIDATE_ANALYSIS_MAX_JOBS, CANDIDATE_ANALYSIS_MAX_QUEUED_JOBS),
     # 标题翻译是低优先级单 worker；允许一次普通搜索的结果全部排队。
     "title_translation": (1, 30),
 }
@@ -169,6 +170,33 @@ def _submit_background_task(resource, target, *args, owner_user_id=None):
     except Exception:
         slots.release()
         raise
+
+
+def _background_queue_capacity(resource, owner_user_id=None):
+    """返回后台资源按全局和用户限制计算后的实际可准入容量。"""
+    if resource not in _workflow_executor_limits:
+        raise ValueError(f"未知后台任务资源 : {resource}")
+    workers, queued = _workflow_executor_limits[resource]
+    global_limit = int(workers) + int(queued)
+    owner_limit = int(workers) + max(1, int(queued) // 2)
+    with _workflow_owner_pending_guard:
+        global_pending = sum(_workflow_owner_pending[resource].values())
+        owner_pending = (
+            int(_workflow_owner_pending[resource].get(int(owner_user_id), 0))
+            if owner_user_id is not None else 0
+        )
+    global_available = max(0, global_limit - global_pending)
+    owner_available = max(0, owner_limit - owner_pending) if owner_user_id is not None else global_available
+    return {
+        "resource": resource,
+        "workers": int(workers),
+        "queued": int(queued),
+        "globalLimit": global_limit,
+        "ownerLimit": owner_limit,
+        "globalPending": global_pending,
+        "ownerPending": owner_pending,
+        "available": min(global_available, owner_available),
+    }
 
 
 def _get_publish_account_lock(platform_type, account_file, account_id=None, owner_user_id=None):

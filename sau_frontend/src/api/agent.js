@@ -119,6 +119,14 @@ export const agentApi = {
     return request.get(`/agents/sessions/${encodeURIComponent(sessionId)}/context`)
   },
 
+  getWorkflowRun(runId) {
+    return request.get(`/agents/workflows/${encodeURIComponent(runId)}`, { silentError: true })
+  },
+
+  controlWorkflowRun(runId, action) {
+    return request.post(`/agents/workflows/${encodeURIComponent(runId)}/control`, { action })
+  },
+
   listMemories() {
     return request.get('/agents/memories')
   },

@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from app.backend.runtime import create_backend_module
 
 
@@ -97,3 +99,81 @@ def test_publish_uncertain_status_is_presented_as_needs_verification():
     backend = create_backend_module("test_publish_uncertain_status_mapping")
 
     assert backend._publish_task_event_status("uncertain") == "needs_verification"
+
+
+def test_task_center_list_counts_publish_rows_with_workflow_rows(monkeypatch):
+    backend = create_backend_module("test_publish_task_center_list_counts")
+    workflow_job = {
+        "id": "workflow-1", "video_id": "video-1", "owner_user_id": 1,
+        "status": "success", "operation": "process", "step": "done",
+    }
+    publish_row = _publish_job("manual-1")
+
+    class Cursor:
+        def __init__(self):
+            self.rows = []
+
+        def execute(self, sql, _params=()):
+            if "COUNT(*)" in sql:
+                self.rows = [{"status": "success", "total": 1}]
+            elif "SELECT * FROM youtube_workflow_jobs" in sql:
+                self.rows = [workflow_job]
+            else:
+                self.rows = []
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    @contextmanager
+    def connect(**_kwargs):
+        yield Connection()
+
+    monkeypatch.setattr(backend, "_db_connect", connect)
+    monkeypatch.setattr(backend, "_publish_center_task_rows", lambda *_args, **_kwargs: [publish_row])
+
+    rows, total, summary = backend._task_load(owner_user_id=1, include_meta=True)
+
+    assert len(rows) == 2
+    assert total == 2
+    assert summary["waiting_publish"] == 1
+
+
+def test_task_load_counts_publish_rows_without_workflow_rows(monkeypatch):
+    backend = create_backend_module("test_publish_task_center_only_publish")
+    publish_row = _publish_job("manual-only")
+
+    class Cursor:
+        def __init__(self):
+            self.rows = []
+
+        def execute(self, sql, _params=()):
+            if "SELECT * FROM youtube_workflow_jobs" in sql:
+                self.rows = []
+            elif "COUNT(*)" in sql:
+                self.rows = []
+            else:
+                self.rows = []
+
+        def fetchall(self):
+            return self.rows
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+
+    @contextmanager
+    def connect(**_kwargs):
+        yield Connection()
+
+    monkeypatch.setattr(backend, "_db_connect", connect)
+    monkeypatch.setattr(backend, "_publish_center_task_rows", lambda *_args, **_kwargs: [publish_row])
+
+    rows, total, summary = backend._task_load(owner_user_id=1, include_meta=True)
+
+    assert len(rows) == 1
+    assert total == 1
+    assert summary["waiting_publish"] == 1

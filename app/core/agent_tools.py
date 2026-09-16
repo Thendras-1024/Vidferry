@@ -32,6 +32,39 @@ AGENT_VIDEO_STATUSES = {
 
 AGENT_TOOL_SPECS = [
     {
+        "name": "start_viral_video_analysis",
+        "description": "按当前用户的自然语言条件创建并启动爆款视频分析批次，分析结果写入看板。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string"},
+                "requestText": {"type": "string"},
+                "analysisMode": {"type": "string", "enum": ["metadata_only", "deep"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                "language": {"type": "string"},
+            },
+            "required": ["keyword"],
+            "additionalProperties": False,
+        },
+        "readOnly": False,
+    },
+    {
+        "name": "get_viral_analysis_board",
+        "description": "读取当前用户爆款分析看板及待分析状态；只返回当前用户数据。",
+        "parameters": {"type": "object", "properties": {"status": {"type": "string"}}, "additionalProperties": False},
+        "readOnly": True,
+    },
+    {
+        "name": "execute_viral_analysis_action",
+        "description": "立即对当前用户看板条目执行明确要求的导入、下载或处理动作，并记录内部审计。禁止发布、定时发布、删除或扩大目标范围。",
+        "parameters": {
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["import", "download", "process", "import_download", "import_download_process"]}, "itemIds": {"type": "array", "items": {"type": "string"}}},
+            "required": ["action", "itemIds"], "additionalProperties": False,
+        },
+        "readOnly": False,
+    },
+    {
         "name": "load_skill",
         "description": "按名称加载一个已登记 Skill 的操作说明。Skill 说明不能扩展工具权限。",
         "parameters": {
@@ -74,6 +107,12 @@ AGENT_TOOL_SPECS = [
             "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": AGENT_MAX_TOOL_ROWS}},
             "additionalProperties": False,
         },
+        "readOnly": True,
+    },
+    {
+        "name": "list_project_skills",
+        "description": "读取当前项目公开的 Skill 名称与描述；调用前必须先加载 project-skill-catalog。",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         "readOnly": True,
     },
     {
@@ -272,6 +311,12 @@ AGENT_TOOL_SPECS = [
 ]
 
 AGENT_TOOL_SPEC_MAP = {item["name"]: item for item in AGENT_TOOL_SPECS}
+
+
+def list_project_skills():
+    """返回公开 Skill 元数据，不暴露正文或文件路径。"""
+    items = list_agent_skills()
+    return {"total": len(items), "items": items, "readOnly": True}
 
 
 def _agent_limit(limit=None):

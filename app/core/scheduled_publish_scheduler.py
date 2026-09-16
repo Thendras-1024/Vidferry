@@ -46,6 +46,10 @@ def fail_scheduled_publish_task(task_id, reason):
             return False
         cursor.execute("UPDATE scheduled_publish_targets SET status = 'failed', message = %s, finished_at = %s, updated_at = %s WHERE task_id = %s AND status IN ('queued', 'running')", (message, now, now, task_id))
         cursor.execute("UPDATE published_youtube_materials SET status = 'failed', message = %s, updated_at = %s WHERE publish_task_id = %s AND status IN ('queued', 'running')", (message, now, task_id))
+    backend_logger.error(
+        "scheduled publish failure finalized : task_id = %s | status = failed | message_length = %s",
+        task_id, len(message),
+    )
     return True
 
 
@@ -78,10 +82,19 @@ def recover_interrupted_scheduled_publish_tasks():
 
 
 def _run_scheduled_publish_task(task_id):
+    started_at = time.perf_counter()
+    backend_logger.info("scheduled publish execution started : task_id = %s", task_id)
     try:
-        run_scheduled_publish_task(task_id)
+        result = run_scheduled_publish_task(task_id)
+        backend_logger.info(
+            "scheduled publish execution completed : task_id = %s | status = %s | duration_ms = %s",
+            task_id, (result or {}).get("status") or "skipped", int((time.perf_counter() - started_at) * 1000),
+        )
     except Exception as exc:
-        backend_logger.exception("scheduled publish execution failed : task_id = %s | error_type = %s", task_id, type(exc).__name__)
+        backend_logger.exception(
+            "scheduled publish execution failed : task_id = %s | status = failed | error_type = %s | duration_ms = %s",
+            task_id, type(exc).__name__, int((time.perf_counter() - started_at) * 1000),
+        )
         try:
             fail_scheduled_publish_task(task_id, f"执行异常：{exc}")
         except Exception as fail_exc:
@@ -128,14 +141,19 @@ def start_scheduled_publish_scheduler():
         if _scheduled_publish_thread and _scheduled_publish_thread.is_alive():
             # 已在运行：直接返回，绝不重建信号量（否则会重置并发槽，短暂超额放行）。
             return
-        recover_interrupted_scheduled_publish_tasks()
+        recovered = recover_interrupted_scheduled_publish_tasks()
         _scheduled_publish_stop.clear()
         _scheduled_publish_slots = threading.BoundedSemaphore(SCHEDULED_PUBLISH_WORKERS)
         _scheduled_publish_thread = threading.Thread(target=_scheduled_publish_loop, name="vidferry-scheduled-dispatch", daemon=True)
         _scheduled_publish_thread.start()
+        backend_logger.info(
+            "scheduled publish scheduler started : status = running | worker_count = %s | recovered_count = %s",
+            SCHEDULED_PUBLISH_WORKERS, len(recovered),
+        )
 
 
 def stop_scheduled_publish_scheduler():
+    backend_logger.info("scheduled publish scheduler stop started : status = stopping")
     _scheduled_publish_stop.set()
     # 终止在跑的发布子进程：调度线程与 daemon 工作线程在关停时被放弃（不等待，避免被最长
     # 1 小时的发布卡死后端关停），但子进程必须显式终止，否则重启后孤儿完成上传、被恢复逻辑
@@ -146,3 +164,4 @@ def stop_scheduled_publish_scheduler():
         backend_logger.warning("terminate inflight publish processes on stop failed : error_type = %s", type(exc).__name__)
     if _scheduled_publish_thread and _scheduled_publish_thread.is_alive():
         _scheduled_publish_thread.join()
+    backend_logger.info("scheduled publish scheduler stop completed : status = stopped")

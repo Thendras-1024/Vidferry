@@ -6,6 +6,11 @@ import json
 
 NOTIFICATION_HISTORY_RETENTION_DAYS = 30
 NOTIFICATION_HISTORY_PAGE_SIZE = 50
+_NOTIFICATION_COLUMNS = """
+    id, notification_type, severity, aggregate_key, title, content,
+    action_route, source_refs, occurrence_count, status, first_seen_at,
+    last_seen_at, acknowledged_at, resolved_at, updated_at
+"""
 
 
 def _notification_now():
@@ -376,7 +381,7 @@ def list_notifications(state="active", page=1, page_size=50, owner_user_id=None)
         cursor = conn.cursor()
         cursor.execute(f"SELECT COUNT(*) AS total FROM app_notifications WHERE owner_user_id = %s AND {status_filter}", (owner_user_id,))
         total = int(cursor.fetchone()["total"] or 0)
-        cursor.execute(f"SELECT * FROM app_notifications WHERE owner_user_id = %s AND {status_filter} ORDER BY updated_at DESC, id DESC LIMIT %s OFFSET %s", (owner_user_id, page_size, offset))
+        cursor.execute(f"SELECT {_NOTIFICATION_COLUMNS} FROM app_notifications WHERE owner_user_id = %s AND {status_filter} ORDER BY updated_at DESC, id DESC LIMIT %s OFFSET %s", (owner_user_id, page_size, offset))
         items = [_notification_item(row) for row in cursor.fetchall()]
     return {"items": items, "total": total, "page": page, "pageSize": page_size, "summary": notification_summary(owner_user_id)}
 
@@ -387,7 +392,7 @@ def update_notification_state(notification_id, state, owner_user_id):
     now = _notification_now()
     with _db_connect(row_factory=True) as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM app_notifications WHERE id = %s AND owner_user_id = %s", (int(notification_id), owner_user_id))
+        cursor.execute(f"SELECT {_NOTIFICATION_COLUMNS} FROM app_notifications WHERE id = %s AND owner_user_id = %s", (int(notification_id), owner_user_id))
         row = cursor.fetchone()
         if not row:
             raise LookupError("通知不存在")
@@ -395,7 +400,7 @@ def update_notification_state(notification_id, state, owner_user_id):
             cursor.execute("UPDATE app_notifications SET status = 'acknowledged', acknowledged_at = %s, updated_at = %s WHERE id = %s", (now, now, notification_id))
         elif state == "resolved" and row["status"] != "resolved":
             cursor.execute("UPDATE app_notifications SET status = 'resolved', manual_resolved = 1, resolved_at = %s, updated_at = %s WHERE id = %s", (now, now, notification_id))
-        cursor.execute("SELECT * FROM app_notifications WHERE id = %s AND owner_user_id = %s", (notification_id, owner_user_id))
+        cursor.execute(f"SELECT {_NOTIFICATION_COLUMNS} FROM app_notifications WHERE id = %s AND owner_user_id = %s", (notification_id, owner_user_id))
         return _notification_item(cursor.fetchone())
 
 
@@ -426,7 +431,7 @@ def create_direct_publish_failure_notification(payload, owner_user_id):
     _sync_notification_issues([issue], owner_user_id=owner_user_id, resolve_stale=False)
     with _db_connect(row_factory=True) as conn:
         row = conn.execute(
-            "SELECT * FROM app_notifications WHERE owner_user_id = %s AND aggregate_key = %s",
+            f"SELECT {_NOTIFICATION_COLUMNS} FROM app_notifications WHERE owner_user_id = %s AND aggregate_key = %s",
             (owner_user_id, issue["aggregateKey"]),
         ).fetchone()
     return _notification_item(row)

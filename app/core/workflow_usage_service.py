@@ -388,7 +388,7 @@ def get_workflow_task_statistics(job_id, owner_user_id):
 def get_workflow_statistics(limit=200, page=1, page_size=None, date_from=None, date_to=None, granularity="auto", owner_user_id=None):
     init_youtube_workflow_table()
     page_size = _parse_positive_int(page_size or limit, limit, 1, 100)
-    page = _parse_positive_int(page, 1, 1, 100000)
+    page = _parse_positive_int(page, 1, 1, 1000)
     start, end, resolved_granularity = _stats_range(date_from, date_to, granularity)
     tasks, task_total = _stats_task_page(start, end, page, page_size, owner_user_id)
     aggregates = _stats_aggregates(start, end, resolved_granularity, owner_user_id)

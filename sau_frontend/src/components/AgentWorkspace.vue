@@ -38,9 +38,9 @@
                     <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                       <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon><span>{{ message.statusMessage || '正在思考' }}</span>
                   </div>
-                  <span v-if="message.content">{{ message.content }}</span>
+                  <span v-if="message.content">{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span>
                   </div>
-                  <AgentTaskPlan :task-plan="message.taskPlan" />
+                  <AgentTaskPlan :task-plan="message.taskPlan" :visible="message.taskPlanVisible !== false" />
                   <AgentApprovalDialog
                     v-if="message.approvalRequest && isCurrentAgentApproval(message)"
                     :request="message.approvalRequest"
@@ -188,8 +188,28 @@
                     <p v-else-if="message.executionProposal.status === 'expired'" class="agent-proposal-result">该确认已失效，请重新让 Agent 生成提案。</p>
                     <p v-if="message.executionResult" class="agent-proposal-result">{{ message.executionResult }}</p>
                   </section>
-                  <section v-if="message.agentTasks?.length" class="agent-task-progress">
-                    <div class="agent-proposal-title"><span>任务进度</span><strong>{{ message.agentTasks.length }}</strong></div>
+                  <section v-if="message.agentTasks?.length || message.workflowRun?.id" class="agent-task-progress">
+                    <div class="agent-proposal-title">
+                      <span>任务进度</span>
+                      <div class="agent-workflow-controls">
+                        <el-tag v-if="message.workflowRun?.status" size="small" effect="plain">工作流 {{ message.workflowRun.status }}</el-tag>
+                        <el-button
+                          v-if="workflowControlAction(message)"
+                          size="small"
+                          plain
+                          :loading="Boolean(message.workflowControlling)"
+                          @click="controlAgentWorkflow(message, workflowControlAction(message).action)"
+                        >{{ workflowControlAction(message).label }}</el-button>
+                        <el-button
+                          v-if="message.workflowRun?.id && !['success', 'failed', 'cancelled'].includes(message.workflowRun.status)"
+                          size="small"
+                          text
+                          :disabled="Boolean(message.workflowControlling)"
+                          @click="controlAgentWorkflow(message, 'cancel')"
+                        >取消</el-button>
+                        <strong>{{ message.agentTasks?.length || 0 }}</strong>
+                      </div>
+                    </div>
                     <div v-for="task in message.agentTasks" :key="task.id" class="agent-task-progress-item">
                       <div><strong>{{ task.title || task.videoId || '视频任务' }}</strong><span>{{ agentWorkflowStageLabel(task) }} · {{ agentWorkflowStatusLabel(task) }}</span></div>
                       <el-progress :percentage="Math.max(0, Math.min(100, task.progress || 0))" :status="task.status === 'failed' || task.status === 'abnormal' ? 'exception' : task.status === 'success' ? 'success' : ''" :stroke-width="5" />
@@ -407,9 +427,9 @@
                 <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon>
                 <span>{{ message.statusMessage || '正在思考' }}</span>
               </div>
-              <span v-if="message.content">{{ message.content }}</span>
+              <span v-if="message.content">{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span>
             </div>
-            <AgentTaskPlan :task-plan="message.taskPlan" />
+            <AgentTaskPlan :task-plan="message.taskPlan" :visible="message.taskPlanVisible !== false" />
             <AgentVideoStatusCard
               v-for="card in (message.cards || []).filter(item => item.type === 'video_status')"
               :key="`${message.id}-${card.cardId}`"
@@ -572,6 +592,7 @@ const {
   normalizeImportAccountSelection, canConfirmAgentImport, confirmAgentImport, canConfirmCandidateAnalysis, confirmCandidateAnalysis,
   normalizeExecutionAccountSelection, canConfirmAgentExecution, confirmAgentExecution,
   agentWorkflowStatusLabel, agentWorkflowStageLabel, agentTaskNeedsPublishConfirmation, resolveAgentTaskPublishConfirmation,
+  workflowControlAction, controlAgentWorkflow,
   updateAgentCopywritingProposal, handleAgentCopywritingSaved,
 } = toRefs(reactive(props.workspace))
 
@@ -583,6 +604,16 @@ const candidateMetadataScoreHint = item => {
 </script>
 
 <style scoped>
+.agent-typing-caret {
+  display: inline-block;
+  margin-left: 2px;
+  animation: agent-typing-blink 0.9s steps(1, end) infinite;
+}
+
+@keyframes agent-typing-blink {
+  50% { opacity: 0; }
+}
+
 .agent-proposal {
   margin-top: 10px;
   padding: 10px;
@@ -780,6 +811,12 @@ const candidateMetadataScoreHint = item => {
 .agent-task-progress-item {
   display: grid;
   gap: 5px;
+}
+
+.agent-workflow-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .agent-task-progress-item > div {

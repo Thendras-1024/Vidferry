@@ -16,9 +16,28 @@ _WORKFLOW_JOB_MUTABLE_FIELDS = {
     "error_reason", "error_detail", "interrupted_at", "publish_confirmation_required",
     "publish_confirmation_status", "content_risk",
     "translation_enabled", "subtitle_mask_enabled", "source_subtitle_analysis",
+    "control_state",
 }
-_WORKFLOW_ACTIVE_STATUSES = ("queued", "running", "waiting_confirmation", "waiting_publish")
+_WORKFLOW_ACTIVE_STATUSES = ("queued", "running", "paused", "waiting_confirmation", "waiting_publish")
 _WORKFLOW_TERMINAL_STATUSES = ("success", "reused", "partial", "needs_verification", "failed", "abnormal", "cancelled")
+_WORKFLOW_JOB_COLUMNS = """
+    id, video_id, url, account, channel, subscribers, published_at,
+    bilibili_account, bilibili_tid, xiaohongshu_account, kuaishou_account,
+    tencent_account, publish_to_douyin, publish_to_bilibili,
+    publish_to_xiaohongshu, publish_to_kuaishou, publish_to_tencent,
+    process_version, subtitle_language, burn_profile, subtitle_size,
+    translator_label, watermark_enabled, watermark_text, cover_title,
+    cover_context, cover_brand_name, cover_brand_platform, title, description,
+    tags, schedule, status, step, message, source_file_path, processed_file_path,
+    publish_command, publish_confirmation_required, publish_confirmation_status,
+    content_risk, progress, speed, eta, created_at, started_at, updated_at,
+    error_code, error_type, error_reason, error_detail, interrupted_at,
+    warning_code, highlight_count, translation_enabled, highlight_intro_enabled,
+    cover_intro_enabled, operation, comment_translation_mode,
+    comment_burn_enabled, comment_burn_count, subtitle_mask_enabled,
+    subtitle_mode, source_subtitle_analysis, owner_user_id,
+    publish_account_group_id, control_state
+"""
 
 
 def _workflow_content_risk(value):
@@ -103,6 +122,7 @@ def _row_to_workflow_job(row):
         "tags": json.loads(item.get("tags") or "[]"),
         "schedule": item.get("schedule") or "",
         "status": item.get("status") or "",
+        "controlState": item.get("control_state") or "",
         "step": item.get("step") or "",
         "message": clean_display_text(item.get("message")),
         "sourceFilePath": item.get("source_file_path") or "",
@@ -479,11 +499,68 @@ def claim_youtube_workflow_job(job_id, **changes):
     values.append(job_id)
     with _db_connect() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"UPDATE youtube_workflow_jobs SET {', '.join(fields)} WHERE id = %s AND status = 'queued'", values)
+        cursor.execute(f"UPDATE youtube_workflow_jobs SET {', '.join(fields)} WHERE id = %s AND status = 'queued' AND COALESCE(control_state, '') = ''", values)
         if cursor.rowcount != 1:
             return None
         conn.commit()
     return get_youtube_workflow_job(job_id)
+
+
+def control_youtube_workflow_job(job_id, action, owner_user_id=None):
+    """原子处理单个 YouTube 工作流任务的取消、暂停、恢复和重试。"""
+    action = str(action or "").strip().lower()
+    if action not in {"cancel", "pause", "resume", "retry"}:
+        raise ValueError("不支持的工作流任务操作")
+    init_youtube_workflow_table()
+    with _db_connect() as conn:
+        conn.row_factory = True
+        cursor = conn.cursor()
+        if owner_user_id is None:
+            cursor.execute(f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s FOR UPDATE", (job_id,))
+        else:
+            cursor.execute(f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s AND owner_user_id = %s FOR UPDATE", (job_id, int(owner_user_id)))
+        row = cursor.fetchone()
+        if not row:
+            raise LookupError("任务不存在")
+        status = str(row.get("status") or "")
+        terminal = set(_WORKFLOW_TERMINAL_STATUSES)
+        if action == "cancel":
+            if status not in terminal:
+                if status == "queued":
+                    cursor.execute("UPDATE youtube_workflow_jobs SET status = 'cancelled', step = 'cancelled', message = '任务已取消', control_state = '', speed = '', eta = '', updated_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'queued'", (job_id,))
+                    cursor.execute("DELETE FROM youtube_workflow_locks WHERE job_id = %s", (job_id,))
+                else:
+                    cursor.execute("UPDATE youtube_workflow_jobs SET control_state = 'cancel_requested', message = '已请求取消，任务将在当前阶段结束后停止', updated_at = CURRENT_TIMESTAMP WHERE id = %s", (job_id,))
+        elif action == "pause":
+            if status == "queued":
+                cursor.execute("UPDATE youtube_workflow_jobs SET status = 'paused', step = 'paused', message = '任务已暂停', control_state = 'paused', updated_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'queued'", (job_id,))
+            elif status == "running":
+                cursor.execute("UPDATE youtube_workflow_jobs SET control_state = 'pause_requested', message = '已请求暂停，任务将在当前阶段结束后暂停', updated_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'running'", (job_id,))
+        elif action == "resume":
+            if status == "paused":
+                cursor.execute("UPDATE youtube_workflow_jobs SET status = 'queued', step = 'queued', message = '已恢复，等待后台执行', control_state = '', updated_at = CURRENT_TIMESTAMP WHERE id = %s AND status = 'paused'", (job_id,))
+            elif status == "running":
+                cursor.execute("UPDATE youtube_workflow_jobs SET control_state = '', updated_at = CURRENT_TIMESTAMP WHERE id = %s", (job_id,))
+        elif action == "retry":
+            if status in terminal or status == "paused":
+                cursor.execute("UPDATE youtube_workflow_jobs SET status = 'queued', step = 'queued', message = '已重新排队，等待后台执行', control_state = '', error_code = '', error_type = '', error_reason = '', error_detail = '', progress = 0, speed = '', eta = '', updated_at = CURRENT_TIMESTAMP WHERE id = %s", (job_id,))
+        conn.commit()
+    return get_youtube_workflow_job(job_id, owner_user_id)
+
+
+def workflow_control_checkpoint(job_id):
+    """在阶段边界读取控制信号；返回 cancelled / paused / 空字符串。"""
+    job = get_youtube_workflow_job(job_id)
+    state = job.get("controlState") or ""
+    if state == "cancel_requested":
+        update_youtube_workflow_job(job_id, status="cancelled", step="cancelled", message="任务已取消", control_state="")
+        return "cancelled"
+    if state == "pause_requested":
+        update_youtube_workflow_job(job_id, status="paused", step="paused", message="任务已暂停", control_state="paused")
+        return "paused"
+    if job.get("status") in {"cancelled", "paused"}:
+        return job.get("status")
+    return ""
 
 
 def get_youtube_workflow_job(job_id, owner_user_id=None):
@@ -492,10 +569,10 @@ def get_youtube_workflow_job(job_id, owner_user_id=None):
         conn.row_factory = True
         cursor = conn.cursor()
         if owner_user_id is None:
-            cursor.execute("SELECT * FROM youtube_workflow_jobs WHERE id = %s", (job_id,))
+            cursor.execute(f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s", (job_id,))
         else:
             cursor.execute(
-                "SELECT * FROM youtube_workflow_jobs WHERE id = %s AND owner_user_id = %s",
+                f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s AND owner_user_id = %s",
                 (job_id, int(owner_user_id)),
             )
         row = cursor.fetchone()
@@ -547,7 +624,7 @@ def _workflow_status_clause(status):
 def list_youtube_workflow_jobs(limit=50, params=None, owner_user_id=None):
     init_youtube_workflow_table()
     params = params or {}
-    page = _parse_positive_int(params.get("page"), 1, 1, 100000)
+    page = _parse_positive_int(params.get("page"), 1, 1, 1000)
     page_size = _parse_positive_int(params.get("pageSize") or params.get("limit"), limit, 1, 100)
     offset = (page - 1) * page_size
     with _db_connect() as conn:
@@ -578,8 +655,8 @@ def list_youtube_workflow_jobs(limit=50, params=None, owner_user_id=None):
         where_sql = " WHERE " + " AND ".join(where) if where else ""
         cursor.execute(f"SELECT COUNT(*) AS total FROM youtube_workflow_jobs{where_sql}", values)
         total = int((cursor.fetchone() or {})["total"] or 0)
-        cursor.execute('''
-        SELECT * FROM youtube_workflow_jobs
+        cursor.execute(f'''
+        SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
         {where_sql}
         ORDER BY CASE WHEN status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish') THEN 0 ELSE 1 END,
                  updated_at DESC,
@@ -604,8 +681,8 @@ def list_youtube_workflow_jobs(limit=50, params=None, owner_user_id=None):
 def _active_job_for_video(cursor, video_id, owner_user_id):
     if not video_id:
         return None
-    cursor.execute('''
-    SELECT * FROM youtube_workflow_jobs
+    cursor.execute(f'''
+    SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
     WHERE video_id = %s AND owner_user_id = %s AND status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish')
     ORDER BY updated_at DESC, created_at DESC
     LIMIT 1
@@ -620,8 +697,8 @@ def _latest_workflow_job_for_material(cursor, video_id, process_version=""):
 
     normalized_version = _normalize_process_version(process_version) if process_version else ""
     if normalized_version:
-        cursor.execute('''
-        SELECT * FROM youtube_workflow_jobs
+        cursor.execute(f'''
+        SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
         WHERE video_id = %s
           AND process_version = %s
         AND status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish')
@@ -632,8 +709,8 @@ def _latest_workflow_job_for_material(cursor, video_id, process_version=""):
         if row:
             return _row_to_workflow_job(row)
 
-    cursor.execute('''
-    SELECT * FROM youtube_workflow_jobs
+    cursor.execute(f'''
+    SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
     WHERE video_id = %s
       AND status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish')
     ORDER BY updated_at DESC, created_at DESC
@@ -644,8 +721,8 @@ def _latest_workflow_job_for_material(cursor, video_id, process_version=""):
         return _row_to_workflow_job(row)
 
     if normalized_version:
-        cursor.execute('''
-        SELECT * FROM youtube_workflow_jobs
+        cursor.execute(f'''
+        SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
         WHERE video_id = %s
           AND process_version = %s
         ORDER BY updated_at DESC, created_at DESC
@@ -688,7 +765,7 @@ def _latest_workflow_jobs_for_videos(cursor, video_ids, owner_user_id):
         return {}, {}
 
     cursor.execute(f'''
-    SELECT * FROM youtube_workflow_jobs
+    SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
     WHERE owner_user_id = %s AND video_id IN ({_sql_placeholders(clean_ids)})
     ORDER BY CASE WHEN status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish') THEN 0 ELSE 1 END,
              updated_at DESC,
@@ -753,8 +830,8 @@ def _attach_workflow_job_to_material(material, workflow_job):
 def _active_analysis_job_for_video(cursor, video_id, owner_user_id):
     if not video_id:
         return None
-    cursor.execute('''
-    SELECT * FROM youtube_workflow_jobs
+    cursor.execute(f'''
+    SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
     WHERE video_id = %s AND owner_user_id = %s
       AND status IN ('queued', 'running', 'waiting_confirmation', 'waiting_publish')
       AND step = 'analysis'
@@ -824,10 +901,10 @@ def resolve_youtube_workflow_publish_confirmation(job_id, confirmed, owner_user_
         conn.row_factory = True
         cursor = conn.cursor()
         if owner_user_id is None:
-            cursor.execute("SELECT * FROM youtube_workflow_jobs WHERE id = %s", (job_id,))
+            cursor.execute(f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s", (job_id,))
         else:
             cursor.execute(
-                "SELECT * FROM youtube_workflow_jobs WHERE id = %s AND owner_user_id = %s",
+                f"SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs WHERE id = %s AND owner_user_id = %s",
                 (job_id, int(owner_user_id)),
             )
         row = cursor.fetchone()
@@ -895,8 +972,8 @@ def mark_interrupted_workflow_jobs(error_code, error_type, reason, detail="", on
     with _db_connect() as conn:
         conn.row_factory = True
         cursor = conn.cursor()
-        cursor.execute('''
-        SELECT * FROM youtube_workflow_jobs
+        cursor.execute(f'''
+        SELECT {_WORKFLOW_JOB_COLUMNS} FROM youtube_workflow_jobs
         WHERE status IN ('queued', 'running')
         ''')
         rows = cursor.fetchall()
@@ -1152,7 +1229,7 @@ def _row_to_workflow_event(row):
 def list_workflow_events(limit=200, page=1, page_size=None, owner_user_id=None):
     init_youtube_workflow_table()
     page_size = _parse_positive_int(page_size or limit, limit, 1, 1000)
-    page = _parse_positive_int(page, 1, 1, 100000)
+    page = _parse_positive_int(page, 1, 1, 1000)
     offset = (page - 1) * page_size
     with _db_connect() as conn:
         conn.row_factory = True

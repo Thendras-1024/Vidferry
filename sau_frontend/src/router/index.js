@@ -4,6 +4,7 @@ import AccountManagement from '../views/AccountManagement.vue'
 import MaterialManagement from '../views/MaterialManagement.vue'
 import PublishCenter from '../views/PublishCenter.vue'
 import YoutubeResearch from '../views/YoutubeResearch.vue'
+import ViralVideoAnalysis from '../views/ViralVideoAnalysis.vue'
 import WorkflowStatistics from '../views/WorkflowStatistics.vue'
 import TaskCenter from '../views/TaskHistory.vue'
 import About from '../views/About.vue'
@@ -92,6 +93,11 @@ const routes = [
     name: 'ShortVideoBgmAdmin',
     component: ShortVideoBgmAdmin,
     meta: { requiresAdmin: true }
+  },
+  {
+    path: '/viral-analysis',
+    name: 'ViralVideoAnalysis',
+    component: ViralVideoAnalysis
   },
   {
     path: '/agent-settings',

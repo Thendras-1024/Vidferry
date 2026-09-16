@@ -13,7 +13,8 @@ from pathlib import Path as _Path
 
 
 _CANDIDATE_ANALYSIS_VERSION = "candidate-v1"
-_CANDIDATE_ANALYSIS_ACTIVE = {"queued", "running"}
+_CANDIDATE_ANALYSIS_ACTIVE = {"queued", "running", "paused"}
+_CANDIDATE_ANALYSIS_TERMINAL = {"success", "failed", "cancelled"}
 _CANDIDATE_HOOK_PATTERNS = (
     r"\?", r"\b(?:why|how|what|secret|mistake|warning|truth|never)\b",
     r"(?:为什么|怎么|如何|真相|注意|千万|别再|秘密|误区|警告)",
@@ -58,6 +59,7 @@ def _candidate_job_payload(row):
         "transcriptAvailable": bool(item.get("transcript_file_path")),
         "result": _candidate_json(item.get("result")),
         "errorReason": str(item.get("error_reason") or ""),
+        "controlState": str(item.get("control_state") or ""),
         "createdAt": item.get("created_at") or "",
         "startedAt": item.get("started_at") or "",
         "finishedAt": item.get("finished_at") or "",
@@ -86,7 +88,7 @@ def _candidate_update_job(job_id, **changes):
         return get_candidate_analysis_job(job_id)
     allowed = {
         "status", "step", "message", "progress", "transcript_file_path", "result",
-        "error_reason", "started_at", "finished_at",
+        "error_reason", "control_state", "started_at", "finished_at",
     }
     fields = []
     values = []
@@ -123,7 +125,7 @@ def _candidate_active_job(cursor, video_id):
     cursor.execute(
         """
         SELECT * FROM candidate_analysis_jobs
-        WHERE video_id = %s AND analysis_version = %s AND status IN ('queued', 'running')
+        WHERE video_id = %s AND analysis_version = %s AND status IN ('queued', 'running', 'paused')
         ORDER BY created_at DESC
         LIMIT 1
         """,
@@ -262,12 +264,86 @@ def _candidate_claim_job(job_id):
             UPDATE candidate_analysis_jobs
             SET status = 'running', step = 'audio_download', message = '正在下载音频，不会下载完整视频',
                 progress = 8, started_at = %s, updated_at = %s
-            WHERE id = %s AND status = 'queued'
+            WHERE id = %s AND status = 'queued' AND COALESCE(control_state, '') = ''
             """,
             (_candidate_now(), _candidate_now(), str(job_id)),
         )
         conn.commit()
         return cursor.rowcount == 1
+
+
+def control_candidate_analysis_job(job_id, action, *, session_id=None):
+    """原子处理候选分析任务的取消、暂停、恢复和重试。"""
+    action = str(action or "").strip().lower()
+    if action not in {"cancel", "pause", "resume", "retry"}:
+        raise ValueError("不支持的候选分析任务操作")
+    with _db_connect() as conn:
+        conn.row_factory = True
+        cursor = conn.cursor()
+        where_sql = "id = %s"
+        values = [str(job_id)]
+        if session_id:
+            where_sql += " AND session_id = %s"
+            values.append(str(session_id))
+        cursor.execute(f"SELECT * FROM candidate_analysis_jobs WHERE {where_sql} FOR UPDATE", values)
+        row = cursor.fetchone()
+        if not row:
+            raise LookupError("候选分析任务不存在")
+        status = str(row.get("status") or "")
+        if action == "cancel" and status not in _CANDIDATE_ANALYSIS_TERMINAL:
+            if status in {"queued", "paused"}:
+                cursor.execute(
+                    "UPDATE candidate_analysis_jobs SET status = 'cancelled', step = 'cancelled', message = '任务已取消', control_state = '', finished_at = %s, updated_at = %s WHERE id = %s",
+                    (_candidate_now(), _candidate_now(), str(job_id)),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE candidate_analysis_jobs SET control_state = 'cancel_requested', message = '已请求取消，任务将在当前阶段结束后停止', updated_at = %s WHERE id = %s",
+                    (_candidate_now(), str(job_id)),
+                )
+        elif action == "pause":
+            if status == "queued":
+                cursor.execute(
+                    "UPDATE candidate_analysis_jobs SET status = 'paused', step = 'paused', message = '任务已暂停', control_state = 'paused', updated_at = %s WHERE id = %s",
+                    (_candidate_now(), str(job_id)),
+                )
+            elif status == "running":
+                cursor.execute(
+                    "UPDATE candidate_analysis_jobs SET control_state = 'pause_requested', message = '已请求暂停，任务将在当前阶段结束后暂停', updated_at = %s WHERE id = %s",
+                    (_candidate_now(), str(job_id)),
+                )
+        elif action == "resume" and status == "paused":
+            cursor.execute(
+                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已恢复，等待后台执行', control_state = '', finished_at = NULL, updated_at = %s WHERE id = %s",
+                (_candidate_now(), str(job_id)),
+            )
+        elif action == "retry" and (status in _CANDIDATE_ANALYSIS_TERMINAL or status == "paused"):
+            cursor.execute(
+                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已重新排队，等待后台执行', progress = 0, control_state = '', error_reason = '', started_at = NULL, finished_at = NULL, updated_at = %s WHERE id = %s",
+                (_candidate_now(), str(job_id)),
+            )
+        conn.commit()
+    return get_candidate_analysis_job(job_id)
+
+
+class _CandidateAnalysisStopped(Exception):
+    pass
+
+
+def _candidate_control_checkpoint(job_id):
+    job = get_candidate_analysis_job(job_id)
+    state = job.get("controlState") or ""
+    if state == "cancel_requested":
+        _candidate_update_job(
+            job_id, status="cancelled", step="cancelled", message="任务已取消",
+            control_state="", finished_at=_candidate_now(),
+        )
+        raise _CandidateAnalysisStopped()
+    if state == "pause_requested":
+        _candidate_update_job(
+            job_id, status="paused", step="paused", message="任务已暂停", control_state="paused",
+        )
+        raise _CandidateAnalysisStopped()
 
 
 def _candidate_audio_dir(job_id):
@@ -472,15 +548,21 @@ def run_candidate_analysis_job(job_id):
         )
     work_dir = _candidate_audio_dir(job_id)
     try:
+        _candidate_control_checkpoint(job_id)
         audio_source = _download_candidate_audio(job, work_dir)
+        _candidate_control_checkpoint(job_id)
         _candidate_update_job(job_id, step="asr", progress=35, message="音频下载完成，正在进行语音识别")
         whisper_audio = _extract_audio_for_whisper(audio_source, work_dir)
         if audio_source != whisper_audio:
             audio_source.unlink(missing_ok=True)
         segments, language = _transcribe_audio(
             whisper_audio,
-            progress_callback=lambda message: _candidate_update_job(job_id, step="asr", progress=55, message=message),
+            progress_callback=lambda message: (
+                _candidate_control_checkpoint(job_id),
+                _candidate_update_job(job_id, step="asr", progress=55, message=message),
+            )[-1],
         )
+        _candidate_control_checkpoint(job_id)
         whisper_audio.unlink(missing_ok=True)
         transcript_path = _candidate_transcript_path(job["videoId"])
         transcript_path.write_text(_json.dumps({
@@ -489,12 +571,15 @@ def run_candidate_analysis_job(job_id):
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         _candidate_update_job(job_id, step="content_analysis", progress=76, message="正在计算内容结构与传播潜力")
         result = _candidate_final_result(job, segments)
+        _candidate_control_checkpoint(job_id)
         return _candidate_update_job(
             job_id, status="success", step="done", progress=100, message="候选音频深度分析完成",
             transcript_file_path=str(transcript_path), result=result, error_reason="", finished_at=_candidate_now(),
         )
+    except _CandidateAnalysisStopped:
+        return get_candidate_analysis_job(job_id)
     except Exception as exc:
-        backend_logger.exception("候选音频深度分析失败 job_id=%s", job_id)
+        backend_logger.exception("candidate analysis failed : job_id = %s | error_type = %s", job_id, exc.__class__.__name__)
         return _candidate_update_job(
             job_id, status="failed", step="failed", progress=100, message="候选音频深度分析失败",
             error_reason=str(exc)[:500], finished_at=_candidate_now(),

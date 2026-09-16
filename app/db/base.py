@@ -46,7 +46,7 @@ def _postgres_pool():
                 min_size=DATABASE_POOL_MIN_SIZE,
                 max_size=DATABASE_POOL_MAX_SIZE,
                 timeout=DATABASE_POOL_TIMEOUT_SECONDS,
-                kwargs={"row_factory": tuple_row},
+                kwargs={"row_factory": tuple_row, "prepare_threshold": None},
             )
         return _database_pool
 

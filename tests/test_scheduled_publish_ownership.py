@@ -1,4 +1,5 @@
 from datetime import datetime
+from types import SimpleNamespace
 
 from app.backend.runtime import create_backend_module
 
@@ -36,6 +37,7 @@ class _Connection:
 
 def test_scheduled_publish_insert_is_owned_and_duplicate_check_is_user_scoped(monkeypatch):
     backend = create_backend_module()
+    log_events = []
     task_row = {
         "id": "task-1",
         "video_id": "video-1",
@@ -72,6 +74,9 @@ def test_scheduled_publish_insert_is_owned_and_duplicate_check_is_user_scoped(mo
     monkeypatch.setattr(backend, "_now_iso", lambda: "2026-08-25 18:33:48")
     monkeypatch.setattr(backend, "_scheduled_task_payload", lambda _cursor, row: row)
     monkeypatch.setattr(backend, "_db_connect", lambda: connection)
+    monkeypatch.setattr(backend, "backend_logger", SimpleNamespace(
+        info=lambda message, *args: log_events.append(message % args),
+    ))
 
     result = backend.create_scheduled_publish_task({
         "scheduledAt": "2026-08-25 19:55",
@@ -88,3 +93,24 @@ def test_scheduled_publish_insert_is_owned_and_duplicate_check_is_user_scoped(mo
     assert "owner_user_id = %s" in duplicate_sql
     assert 42 in duplicate_params
     assert result["owner_user_id"] == 42
+    assert any(event.startswith("scheduled publish create started : task_id = ") for event in log_events)
+    assert any("scheduled publish create completed" in event and "status = scheduled" in event for event in log_events)
+
+
+def test_scheduled_publish_worker_logs_execution_lifecycle(monkeypatch):
+    backend = create_backend_module()
+    log_events = []
+    released = []
+    logger = SimpleNamespace(
+        info=lambda message, *args: log_events.append(message % args),
+        exception=lambda message, *args: log_events.append(message % args),
+    )
+    monkeypatch.setattr(backend, "backend_logger", logger)
+    monkeypatch.setattr(backend, "run_scheduled_publish_task", lambda _task_id: {"status": "queued"})
+    monkeypatch.setattr(backend, "_scheduled_publish_slots", SimpleNamespace(release=lambda: released.append(True)))
+
+    backend._run_scheduled_publish_task("task-1")
+
+    assert log_events[0] == "scheduled publish execution started : task_id = task-1"
+    assert "scheduled publish execution completed : task_id = task-1 | status = queued | duration_ms = " in log_events[1]
+    assert released == [True]

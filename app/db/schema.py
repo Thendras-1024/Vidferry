@@ -21,7 +21,7 @@ _REQUIRED_TABLES = (
     "youtube_workflow_locks", "youtube_workflow_events", "youtube_workflow_llm_usage_events",
     "youtube_subtitle_audits", "youtube_content_safety_audits", "published_youtube_materials", "scheduled_publish_tasks",
     "scheduled_publish_targets", "auth_sessions", "auth_audit_logs",
-    "task_acknowledgements", "candidate_analysis_jobs",
+    "task_acknowledgements", "candidate_analysis_jobs", "agent_workflow_runs", "agent_workflow_steps", "viral_analysis_batches", "viral_analysis_items", "viral_transcripts", "viral_transcript_cleanup_tasks", "viral_import_proposals",
     "youtube_subtitle_audits", "youtube_content_safety_audits", "published_youtube_materials", "publish_dispatch_jobs",
     "publish_dispatch_targets", "scheduled_publish_tasks",
     "scheduled_publish_targets", "publish_account_groups", "publish_account_group_members", "auth_sessions", "auth_audit_logs",

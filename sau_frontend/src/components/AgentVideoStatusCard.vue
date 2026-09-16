@@ -5,7 +5,15 @@
         <strong>{{ card.title }}</strong>
         <span>{{ card.count || 0 }} 条</span>
       </div>
-      <small>第 {{ card.page || 1 }} / {{ card.pageCount || 1 }} 页</small>
+      <div class="video-card-header-actions">
+        <el-checkbox
+          v-if="card.items?.length"
+          :model-value="allPageSelected"
+          :indeterminate="somePageSelected && !allPageSelected"
+          @change="toggleAll"
+        >全选</el-checkbox>
+        <small>第 {{ card.page || 1 }} / {{ card.pageCount || 1 }} 页</small>
+      </div>
     </header>
 
     <div v-if="card.items?.length" class="video-list">
@@ -37,6 +45,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { formatBeijingTime } from '@/utils/time'
 
 const props = defineProps({
@@ -47,6 +56,10 @@ const props = defineProps({
 const emit = defineEmits(['update:selection', 'page'])
 
 const isSelected = videoId => props.selection.includes(videoId)
+const pageVideoIds = computed(() => (props.card.items || []).map(video => String(video.id || '')).filter(Boolean))
+const selectedPageCount = computed(() => pageVideoIds.value.filter(videoId => isSelected(videoId)).length)
+const allPageSelected = computed(() => pageVideoIds.value.length > 0 && selectedPageCount.value === pageVideoIds.value.length)
+const somePageSelected = computed(() => selectedPageCount.value > 0)
 const formatPublishedDate = value => formatBeijingTime(value, {
   year: 'numeric', month: 'numeric', day: 'numeric'
 }) || '未知'
@@ -55,6 +68,12 @@ const toggle = (videoId, checked) => {
   const next = new Set(props.selection)
   if (checked) next.add(videoId)
   else next.delete(videoId)
+  emit('update:selection', [...next])
+}
+
+const toggleAll = checked => {
+  const next = new Set(props.selection)
+  pageVideoIds.value.forEach(videoId => checked ? next.add(videoId) : next.delete(videoId))
   emit('update:selection', [...next])
 }
 </script>
@@ -77,6 +96,10 @@ footer,
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.video-card-header-actions {
+  justify-content: flex-end;
 }
 
 header,

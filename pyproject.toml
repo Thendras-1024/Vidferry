@@ -22,7 +22,7 @@ dependencies = [
   "psycopg[binary,pool]>=3.2,<4",
   "lark-oapi==1.7.1",
   "qrcode==8.2",
-  "requests==2.32.3",
+  "requests==2.34.2",
   "segno>=1.6.6",
   "xhs>=0.2.13",
   "yt-dlp[default]==2026.8.18.122307.dev0",

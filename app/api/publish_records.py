@@ -152,7 +152,10 @@ def create_scheduled_publish():
     except ValueError as exc:
         return _json_response(400, str(exc), None, 400)
     except Exception as exc:
-        backend_logger.exception("scheduled publish create failed : error_type = %s", type(exc).__name__)
+        backend_logger.exception(
+            "scheduled publish create failed : task_id = - | status = failed | error_type = %s",
+            type(exc).__name__,
+        )
         return _json_response(500, f"创建定时发布任务失败: {exc}", None, 500)
 
 

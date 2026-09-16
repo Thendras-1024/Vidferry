@@ -1,6 +1,13 @@
 """素材库服务:素材登记、查询、删除、发布记录归档与视频状态同步。"""
 
 
+_FILE_RECORD_COLUMNS = """
+    id, asset_id, filename, original_filename, filesize, upload_time,
+    file_path, storage_key, storage_backend, source_type, source_video_id,
+    status, duration, duration_seconds, metadata, owner_user_id, purged_at
+"""
+
+
 def _material_file_path(record):
     raw_path = record.get("storage_key") or record.get("file_path") or ""
     if not raw_path:
@@ -93,25 +100,57 @@ def _find_latest_youtube_material(cursor, video_id, source_type, owner_user_id):
     if not video_id:
         return None
     cursor.execute('''
-    SELECT * FROM file_records
+    SELECT id, asset_id, filename, original_filename, filesize, upload_time,
+           file_path, storage_key, storage_backend, source_type, source_video_id,
+           status, duration, duration_seconds, metadata, owner_user_id, purged_at
+    FROM file_records
     WHERE source_type = %s AND owner_user_id = %s
+    AND source_video_id = %s
     ORDER BY upload_time DESC, id DESC
-    ''', (source_type, owner_user_id))
-    for row in cursor.fetchall():
-        record = dict(row)
-        if _material_source_video_id(record) == video_id:
-            return record
-    return None
+    LIMIT 1
+    ''', (source_type, owner_user_id, video_id))
+    row = cursor.fetchone()
+    if row:
+        return dict(row)
+    return _find_legacy_material_by_video_id(cursor, video_id, source_type, owner_user_id)
 
 
 def _find_latest_processed_material(cursor, video_id, owner_user_id, process_version=""):
     if not video_id:
         return None
     cursor.execute('''
-    SELECT * FROM file_records
+    SELECT id, asset_id, filename, original_filename, filesize, upload_time,
+           file_path, storage_key, storage_backend, source_type, source_video_id,
+           status, duration, duration_seconds, metadata, owner_user_id, purged_at
+    FROM file_records
     WHERE source_type = 'youtube_processed' AND owner_user_id = %s
+      AND source_video_id = %s
     ORDER BY upload_time DESC, id DESC
-    ''', (owner_user_id,))
+    LIMIT 50
+    ''', (owner_user_id, video_id))
+    rows = cursor.fetchall()
+    for row in rows:
+        record = dict(row)
+        if process_version and _material_process_version(record) != process_version:
+            continue
+        return record
+    return _find_legacy_material_by_video_id(cursor, video_id, "youtube_processed", owner_user_id, process_version)
+
+
+def _find_legacy_material_by_video_id(cursor, video_id, source_type, owner_user_id, process_version=""):
+    """兼容历史 metadata 未回填 source_video_id 的素材，限制为单条最新记录。"""
+    patterns = (f'%%"videoId"%%{video_id}%%', f'%%"sourceVideoId"%%{video_id}%%')
+    cursor.execute('''
+    SELECT id, asset_id, filename, original_filename, filesize, upload_time,
+           file_path, storage_key, storage_backend, source_type, source_video_id,
+           status, duration, duration_seconds, metadata, owner_user_id, purged_at
+    FROM file_records
+    WHERE source_type = %s AND owner_user_id = %s
+      AND source_video_id IS NULL
+      AND (metadata ILIKE %s OR metadata ILIKE %s)
+    ORDER BY upload_time DESC, id DESC
+    LIMIT 20
+    ''', (source_type, owner_user_id, *patterns))
     for row in cursor.fetchall():
         record = dict(row)
         if _material_source_video_id(record) != video_id:
@@ -127,10 +166,14 @@ def _delete_replaced_processed_materials(cursor, video_id, process_version, keep
         return []
 
     cursor.execute('''
-    SELECT * FROM file_records
+    SELECT id, asset_id, filename, original_filename, filesize, upload_time,
+           file_path, storage_key, storage_backend, source_type, source_video_id,
+           status, duration, duration_seconds, metadata, owner_user_id, purged_at
+    FROM file_records
     WHERE source_type = 'youtube_processed' AND owner_user_id = %s
+      AND source_video_id = %s
     ORDER BY upload_time DESC, id DESC
-    ''', (owner_user_id,))
+    ''', (owner_user_id, video_id))
     deleted = []
     for row in cursor.fetchall():
         record = dict(row)
@@ -241,7 +284,7 @@ def _delete_material_files(record):
 
 
 def delete_material_record(cursor, file_id, owner_user_id):
-    cursor.execute("SELECT * FROM file_records WHERE id = %s AND owner_user_id = %s", (file_id, owner_user_id))
+    cursor.execute(f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE id = %s AND owner_user_id = %s", (file_id, owner_user_id))
     record = cursor.fetchone()
     if not record:
         raise LookupError("File not found")
@@ -306,16 +349,14 @@ def delete_material_records(file_ids, owner_user_id):
 
 
 def _delete_youtube_download_materials_for_video(cursor, video_id, owner_user_id, video_row=None):
-    cursor.execute('''
-    SELECT * FROM file_records
+    patterns = (f'%%"videoId"%%{video_id}%%', f'%%"sourceVideoId"%%{video_id}%%')
+    cursor.execute(f'''
+    SELECT {_FILE_RECORD_COLUMNS} FROM file_records
     WHERE source_type = 'youtube_download' AND owner_user_id = %s
+      AND (source_video_id = %s OR (source_video_id IS NULL AND (metadata ILIKE %s OR metadata ILIKE %s)))
     ORDER BY upload_time DESC, id DESC
-    ''', (owner_user_id,))
-    records = [
-        dict(row)
-        for row in cursor.fetchall()
-        if _material_source_video_id(dict(row)) == video_id
-    ]
+    ''', (owner_user_id, video_id, *patterns))
+    records = [dict(row) for row in cursor.fetchall()]
 
     deleted = []
     for record in records:
@@ -415,7 +456,7 @@ def verify_youtube_file_consistency(owner_user_id):
         conn.row_factory = True
         cursor = conn.cursor()
 
-        cursor.execute("SELECT * FROM file_records WHERE owner_user_id = %s", (owner_user_id,))
+        cursor.execute(f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE owner_user_id = %s", (owner_user_id,))
         for row in cursor.fetchall():
             record = dict(row)
             source_type = record.get("source_type") or ""
@@ -778,7 +819,7 @@ def list_material_records(params=None, owner_user_id=None):
         cursor.execute(f"SELECT COUNT(*) AS total FROM file_records{where_sql}", values)
         total = int((cursor.fetchone() or {})["total"] or 0)
         cursor.execute(f'''
-        SELECT * FROM file_records
+        SELECT {_FILE_RECORD_COLUMNS} FROM file_records
         {where_sql}
         ORDER BY upload_time DESC, id DESC
         LIMIT %s OFFSET %s
@@ -1184,7 +1225,7 @@ def register_material(
         conn.row_factory = True
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = %s OR storage_key = %s)",
+            f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE owner_user_id = %s AND (file_path = %s OR storage_key = %s)",
             (owner_user_id, file_path_value, file_path_value),
         )
         existing = cursor.fetchone()
@@ -1215,7 +1256,7 @@ def register_material(
         ))
         conn.commit()
         file_record_id = cursor.fetchone()[0]
-        cursor.execute("SELECT * FROM file_records WHERE id = %s AND owner_user_id = %s", (file_record_id, owner_user_id))
+        cursor.execute(f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE id = %s AND owner_user_id = %s", (file_record_id, owner_user_id))
         return _row_to_material(cursor.fetchone())
 
 
@@ -1314,7 +1355,7 @@ def _validate_publish_processed_files(file_list, owner_user_id=None):
         for file_reference in references:
             lookup_values = _material_file_lookup_values(file_reference)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (asset_id = %s OR file_path = ANY(%s) OR storage_key = ANY(%s))",
+                f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE owner_user_id = %s AND (asset_id = %s OR file_path = ANY(%s) OR storage_key = ANY(%s))",
                 (owner_user_id, file_reference, lookup_values, lookup_values),
             )
             record = cursor.fetchone()
@@ -1562,7 +1603,7 @@ def _mark_published_materials(
         for file_path in file_list:
             lookup_values = _material_file_lookup_values(file_path)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
+                f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
                 (owner_user_id, lookup_values, lookup_values),
             )
             record = cursor.fetchone()
@@ -1649,7 +1690,7 @@ def reserve_publish_tasks_pending(tasks, *, cursor=None, skip_duplicates=False):
         for file_path in file_list:
             lookup_values = _material_file_lookup_values(file_path)
             cursor.execute(
-                "SELECT * FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
+                f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE owner_user_id = %s AND (file_path = ANY(%s) OR storage_key = ANY(%s))",
                 (owner_user_id, lookup_values, lookup_values),
             )
             record = cursor.fetchone()

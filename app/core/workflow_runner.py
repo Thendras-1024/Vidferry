@@ -5,6 +5,14 @@ import datetime as _datetime
 from app.core.error_catalog import classify_workflow_exception
 from app.core.highlight_review_service import refine_highlight_segments
 from app.core.source_subtitle_service import analyze_source_subtitles
+from app.core.workflow import workflow_control_checkpoint as _workflow_control_checkpoint
+
+
+def workflow_control_checkpoint(job_id):
+    try:
+        return _workflow_control_checkpoint(job_id)
+    except Exception:
+        return ""
 
 
 def _get_youtube_video_record(video_id, owner_user_id=None):
@@ -828,11 +836,15 @@ def run_youtube_download_job(job_id):
         )
         if not job:
             return
+        if workflow_control_checkpoint(job_id):
+            return
         backend_logger.info("下载任务开始 job_id=%s video_id=%s", job_id, job.get("videoId", ""))
         event_id = start_workflow_event(job, "download", "开始下载 YouTube 原视频")
         source_file = _download_youtube_video(job)
         finish_workflow_event(event_id, "success", "下载完成", output_file_path=source_file)
         material = _register_downloaded_video_material(source_file, job)
+        if workflow_control_checkpoint(job_id):
+            return
         update_youtube_video_artifacts(
             job["videoId"],
             job.get("ownerUserId"),
@@ -886,6 +898,8 @@ def run_youtube_translate_job(job_id):
             eta="",
         )
         if not initial_job:
+            return
+        if workflow_control_checkpoint(job_id):
             return
         backend_logger.info(
             "字幕处理任务开始 job_id=%s video_id=%s process_version=%s",
@@ -1421,6 +1435,8 @@ def run_youtube_workflow(job_id):
         )
         if not initial_job:
             return
+        if workflow_control_checkpoint(job_id):
+            return
         backend_logger.info(
             "完整工作流开始 job_id=%s video_id=%s process_version=%s",
             job_id,
@@ -1432,6 +1448,8 @@ def run_youtube_workflow(job_id):
         process_version = _normalize_process_version(initial_job.get("processVersion"))
         video_record = _get_youtube_video_record(initial_job.get("videoId"), initial_job.get("ownerUserId")) or {}
         if _video_has_processed_output(video_record, initial_job):
+            if workflow_control_checkpoint(job_id):
+                return
             job = update_youtube_workflow_job(
                 job_id,
                 status="running",

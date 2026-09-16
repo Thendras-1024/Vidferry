@@ -1,3 +1,11 @@
+_AGENT_SESSION_COLUMNS = """
+    id, owner_user_id, source, source_key, title, context, summary,
+    summary_through_id, message_count, deleted_at, created_at, updated_at,
+    summary_version, summary_updated_at, context_policy_version,
+    last_compaction_run_id
+"""
+
+
 def ensure_agent_session(session_id="", title="", context=None, source=""):
     session_id = str(session_id or "").strip() or _agent_new_id("session")
     now = _agent_now_iso()
@@ -5,7 +13,7 @@ def ensure_agent_session(session_id="", title="", context=None, source=""):
         with _db_connect(row_factory=True) as conn:
             cursor = conn.cursor()
             owner_user_id = _agent_current_user_id()
-            cursor.execute("SELECT * FROM agent_sessions WHERE id = %s", (session_id,))
+            cursor.execute(f"SELECT {_AGENT_SESSION_COLUMNS} FROM agent_sessions WHERE id = %s", (session_id,))
             row = cursor.fetchone()
             if row and owner_user_id is not None and row["owner_user_id"] != owner_user_id:
                 session_id = _agent_new_id("session")
@@ -446,7 +454,7 @@ def start_agent_turn(session_id="", message="", context=None):
         with _db_connect(row_factory=True) as conn:
             cursor = conn.cursor()
             owner_user_id = _agent_current_user_id()
-            cursor.execute("SELECT * FROM agent_sessions WHERE id = %s", (session_id,))
+            cursor.execute(f"SELECT {_AGENT_SESSION_COLUMNS} FROM agent_sessions WHERE id = %s", (session_id,))
             row = cursor.fetchone()
             if row and owner_user_id is not None and row["owner_user_id"] != owner_user_id:
                 session_id = _agent_new_id("session")

@@ -691,6 +691,51 @@ def test_execution_confirmation_passes_one_processing_snapshot_to_each_selected_
     assert submitted_options[0][1]["processVersion"] == "editing_v1"
 
 
+def test_execution_confirmation_rejects_selection_above_queue_capacity(monkeypatch):
+    backend = _backend()
+    proposal_id = "proposal-capacity"
+    backend._AGENT_EXECUTION_PROPOSALS[proposal_id] = {
+        "sessionId": "session-1",
+        "action": "process",
+        "videoIds": ["first-video", "second-video", "third-video"],
+        "requiresTargets": False,
+        "requiresProcessingOptions": False,
+        "expiresAt": time.time() + 60,
+    }
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "_agent_execution_video", lambda value: {"id": value["videoId"], "downloadStatus": 1})
+    monkeypatch.setattr(backend, "_agent_assert_not_published_platform", lambda *_args: None)
+    monkeypatch.setattr(backend, "_agent_execution_prepare_videos", lambda *_args: [None, None, None])
+    monkeypatch.setattr(backend, "_agent_execution_queue_requirements", lambda *_args: {"processing": 3})
+    monkeypatch.setattr(backend, "_background_queue_capacity", lambda *_args: {
+        "available": 2,
+        "ownerLimit": 2,
+        "ownerPending": 0,
+    })
+    submitted = []
+    monkeypatch.setattr(backend, "_agent_execution_submit_one", lambda *_args: submitted.append(True))
+
+    with pytest.raises(ValueError, match="仅可接收 2 个任务"):
+        backend.confirm_agent_execution_proposal(proposal_id, "session-1")
+
+    assert submitted == []
+    assert backend._AGENT_EXECUTION_PROPOSALS[proposal_id].get("status", "pending") == "pending"
+
+
+def test_agent_execution_capacity_uses_publish_queue_for_direct_publish(monkeypatch):
+    backend = _backend()
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "_agent_execution_queue_requirements", lambda *_args: {"publish_dispatch": 3})
+    monkeypatch.setattr(backend, "_publish_queue_capacity", lambda _owner: {
+        "available": 2,
+        "ownerLimit": 2,
+        "ownerPending": 0,
+    })
+
+    with pytest.raises(ValueError, match="发布队列当前仅可接收 2 个任务"):
+        backend._agent_assert_execution_queue_capacity("publish_now", [{"id": "a"}] * 3)
+
+
 def test_published_processed_video_can_update_local_copywriting():
     backend = _backend()
 
@@ -765,3 +810,80 @@ def test_missing_agent_soul_falls_back_to_existing_prompt(tmp_path):
 
     assert "<agent_soul>" not in prompt
     assert "受控运营 Agent" in prompt
+
+
+def test_agent_workflow_status_preserves_partial_result():
+    backend = _backend()
+
+    assert backend._agent_workflow_status(["success", "failed"]) == "partial"
+    assert backend._agent_workflow_status(["cancelled", "success"]) == "partial"
+    assert backend._agent_workflow_status(["paused", "paused"]) == "paused"
+
+
+def test_candidate_analysis_confirmation_claims_without_reentrant_lock(monkeypatch):
+    backend = _backend()
+    proposal_id = "candidate-proposal-1"
+    backend._AGENT_CANDIDATE_ANALYSIS_PROPOSALS[proposal_id] = {
+        "proposalId": proposal_id,
+        "sessionId": "session-1",
+        "ownerUserId": 7,
+        "status": "pending",
+        "expiresAt": time.time() + 60,
+        "items": [{"id": "video-1", "url": "https://example.com/video-1"}],
+    }
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "claim_agent_proposal_state", lambda *_args: True)
+    monkeypatch.setattr(backend, "create_candidate_analysis_jobs", lambda *_args: [{"id": "job-1", "videoId": "video-1"}])
+    monkeypatch.setattr(backend, "create_agent_workflow_run", lambda *_args, **_kwargs: {"id": "run-1"})
+    monkeypatch.setattr(backend, "update_agent_proposal_state", lambda *_args, **_kwargs: None)
+
+    result = backend.confirm_candidate_analysis_proposal(proposal_id, "session-1", ["video-1"])
+
+    assert result["workflowRun"]["id"] == "run-1"
+    assert proposal_id not in backend._AGENT_CANDIDATE_ANALYSIS_PROPOSALS
+
+
+def test_agent_workflow_retry_requeues_failed_candidate_analysis(monkeypatch):
+    backend = _backend()
+    run = {
+        "id": "run-1",
+        "status": "failed",
+        "steps": [{
+            "id": "step-1", "status": "failed", "workflowJobId": "",
+            "candidateAnalysisJobId": "candidate-1",
+        }],
+    }
+    submitted = []
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "get_agent_workflow_run", lambda _run_id: run)
+    monkeypatch.setattr(backend, "control_candidate_analysis_job", lambda job_id, action: {
+        "id": job_id, "status": "queued", "action": action,
+    })
+    monkeypatch.setattr(backend, "_submit_background_task", lambda *args, **kwargs: submitted.append((args, kwargs)))
+
+    backend.control_agent_workflow_run("run-1", "retry")
+
+    assert submitted == [(("candidate_analysis", backend.run_candidate_analysis_job, "candidate-1"), {})]
+
+
+def test_agent_workflow_retry_does_not_duplicate_queued_candidate(monkeypatch):
+    backend = _backend()
+    run = {
+        "id": "run-1",
+        "status": "queued",
+        "steps": [{
+            "id": "step-1", "status": "queued", "workflowJobId": "",
+            "candidateAnalysisJobId": "candidate-1",
+        }],
+    }
+    controlled = []
+    submitted = []
+    monkeypatch.setattr(backend, "_agent_current_user_id", lambda: 7)
+    monkeypatch.setattr(backend, "get_agent_workflow_run", lambda _run_id: run)
+    monkeypatch.setattr(backend, "control_candidate_analysis_job", lambda job_id, action: controlled.append((job_id, action)))
+    monkeypatch.setattr(backend, "_submit_background_task", lambda *args, **kwargs: submitted.append((args, kwargs)))
+
+    backend.control_agent_workflow_run("run-1", "retry")
+
+    assert controlled == []
+    assert submitted == []

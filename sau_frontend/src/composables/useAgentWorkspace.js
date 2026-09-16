@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { agentApi } from '@/api/agent'
 import { youtubeApi } from '@/api/youtube'
 import { mergeAndSortAgentSessions } from '@/utils/agentSessions'
+import { createAgentTypewriter } from '@/utils/agentTypewriter'
 import { clearUserWorkspaceStorage, removeLegacyWorkspaceStorage, userWorkspaceStorageKey } from '@/utils/userWorkspaceStorage'
 
 const AGENT_MESSAGE_PAGE_SIZE = 12
@@ -38,6 +39,7 @@ const defaultImportGroupAssignments = proposal => Object.fromEntries(
 )
 
 export function useAgentWorkspace({ route, router }) {
+  const agentTypewriter = createAgentTypewriter()
   const agentDrawerVisible = ref(false)
   const agentLoading = ref(false)
   const agentInput = ref('')
@@ -200,10 +202,12 @@ export function useAgentWorkspace({ route, router }) {
     publishConfirmationRequired: Boolean(job.publishConfirmationRequired)
   })
 
-  const isAgentWorkflowActive = task => ['queued', 'running', 'waiting_confirmation', 'waiting_publish'].includes(task?.status)
+  const isAgentWorkflowActive = task => ['queued', 'running', 'paused', 'waiting_confirmation', 'waiting_publish'].includes(task?.status)
   const agentWorkflowStatusLabel = task => {
     if (task?.status === 'missing') return '任务记录不存在'
     if (task?.status === 'failed' || task?.status === 'abnormal') return '失败'
+    if (task?.status === 'cancelled') return '已取消'
+    if (task?.status === 'paused') return '已暂停'
     if (task?.status === 'waiting_confirmation') return '等待确认'
     if (task?.status === 'waiting_publish') return '发布排队中'
     if (task?.status === 'success' && task?.schedule) return '已提交定时发布'
@@ -231,6 +235,14 @@ export function useAgentWorkspace({ route, router }) {
       }
     }))
     message.agentTasks = updates
+    if (message.workflowRun?.id) {
+      try {
+        const response = await agentApi.getWorkflowRun(message.workflowRun.id)
+        if (response?.data) message.workflowRun = response.data
+      } catch {
+        // Run 查询失败时保留上次状态，单任务进度仍可展示。
+      }
+    }
     return updates.some(isAgentWorkflowActive)
   }
 
@@ -240,12 +252,12 @@ export function useAgentWorkspace({ route, router }) {
     const poll = async () => {
       const active = await refreshAgentWorkflowTasks(message)
       if (!active) {
-        window.clearInterval(agentTaskPollers.get(key))
         agentTaskPollers.delete(key)
+        return
       }
+      agentTaskPollers.set(key, window.setTimeout(() => { void poll() }, 3000))
     }
     void poll()
-    agentTaskPollers.set(key, window.setInterval(() => { void poll() }, 3000))
   }
 
   const agentTaskNeedsPublishConfirmation = task => Boolean(
@@ -274,6 +286,35 @@ export function useAgentWorkspace({ route, router }) {
     }
   }
 
+  const workflowControlAction = message => {
+    const status = message?.workflowRun?.status
+    if (status === 'queued' || status === 'running') return { action: 'pause', label: '暂停' }
+    if (status === 'paused') return { action: 'resume', label: '恢复' }
+    if (['partial', 'failed', 'abnormal', 'cancelled'].includes(status)) return { action: 'retry', label: '重试' }
+    return null
+  }
+
+  const controlAgentWorkflow = async (message, action) => {
+    const runId = message?.workflowRun?.id || message?.workflowRunId
+    if (!runId || message?.workflowControlling) return
+    message.workflowControlling = action
+    try {
+      const response = await agentApi.controlWorkflowRun(runId, action)
+      if (response?.data) message.workflowRun = response.data
+      const labels = { cancel: '已请求取消工作流', pause: '已请求暂停工作流', resume: '工作流已恢复', retry: '工作流已重新排队' }
+      ElMessage.success(labels[action] || '工作流状态已更新')
+      if (message?.candidateAnalysisProposal?.analysisJobs?.length) {
+        await refreshCandidateAnalysisTasks(message)
+        if (action === 'resume' || action === 'retry') watchCandidateAnalysisTasks(message)
+      }
+      if (action === 'resume' || action === 'retry') watchAgentWorkflowTasks(message)
+    } catch (error) {
+      ElMessage.error(error?.response?.data?.msg || error?.message || '更新工作流状态失败')
+    } finally {
+      message.workflowControlling = ''
+    }
+  }
+
   const isCandidateAnalysisActive = task => ['queued', 'running'].includes(task?.status)
   const refreshCandidateAnalysisTasks = async message => {
     const proposal = message?.candidateAnalysisProposal
@@ -293,6 +334,14 @@ export function useAgentWorkspace({ route, router }) {
     proposal.analysisJobs = updates
     const resultByVideoId = new Map(updates.filter(task => task?.result?.score !== undefined).map(task => [String(task.videoId), task.result]))
     proposal.items = (proposal.items || []).map(item => ({ ...item, analysis: resultByVideoId.get(String(item.id)) || item.analysis || null }))
+    if (message.workflowRun?.id) {
+      try {
+        const response = await agentApi.getWorkflowRun(message.workflowRun.id)
+        if (response?.data) message.workflowRun = response.data
+      } catch {
+        // 保留上次 Run 状态，候选任务轮询不受影响。
+      }
+    }
     return updates.some(isCandidateAnalysisActive)
   }
 
@@ -302,12 +351,12 @@ export function useAgentWorkspace({ route, router }) {
     const poll = async () => {
       const active = await refreshCandidateAnalysisTasks(message)
       if (!active) {
-        window.clearInterval(candidateAnalysisPollers.get(key))
         candidateAnalysisPollers.delete(key)
+        return
       }
+      candidateAnalysisPollers.set(key, window.setTimeout(() => { void poll() }, 3000))
     }
     void poll()
-    candidateAnalysisPollers.set(key, window.setInterval(() => { void poll() }, 3000))
   }
 
   const mapAgentHistoryMessage = (message, activeApproval = null) => {
@@ -341,6 +390,8 @@ export function useAgentWorkspace({ route, router }) {
       importResult: proposalConfirmed ? (importProposal.resultMessage || '该确认已完成。') : '',
       candidateAnalysisProposal,
       candidateAnalysisResult: candidateAnalysisProposal?.resultMessage || '',
+      workflowRun: message.context?.workflowRun || null,
+      workflowRunId: message.context?.workflowRunId || '',
       executionProposal,
       selectedExecutionAccountIds: executionConfirmed ? (executionProposal.selectedAccountIds || []) : defaultExecutionAccountIds(executionProposal),
       executionScheduledAt: executionProposal?.scheduledAt || '',
@@ -357,6 +408,9 @@ export function useAgentWorkspace({ route, router }) {
       executionResult: executionConfirmed ? (executionProposal.resultMessage || '该确认已完成。') : '',
       copywritingProposal,
       taskPlan: message.context?.taskPlan || null,
+      taskPlanVisible: false,
+      isStreaming: false,
+      isTyping: false,
       agentTasks: [
         ...(importProposal?.workflowJobs || []),
         ...(executionProposal?.workflowJobs || [])
@@ -529,23 +583,27 @@ export function useAgentWorkspace({ route, router }) {
     else delete context.videoContext
     agentRetryContext.value = null
     pushAgentMessage('user', message, { context })
-    const responseMessage = pushAgentMessage('assistant', '', { thinking: true, statusMessage: '正在理解你的问题', retryMessage: message })
+    const responseMessage = pushAgentMessage('assistant', '', { thinking: true, isStreaming: true, isTyping: false, taskPlanVisible: true, statusMessage: '正在理解你的问题', retryMessage: message })
     agentLoading.value = true
     let hasResult = false
+    let resultPromise = null
     try {
       await agentApi.chatStream({ message, sessionId: agentSessionId.value, context }, (type, payload) => {
         if (type === 'status') responseMessage.statusMessage = payload.message || '正在思考'
-        if (type === 'task_plan') responseMessage.taskPlan = payload.plan || null
+        if (type === 'task_plan') { responseMessage.taskPlan = payload.plan || null; responseMessage.taskPlanVisible = true }
         if (type === 'context_compaction') setAgentCompaction(payload)
         if (type === 'delta') {
-          responseMessage.thinking = false
-          responseMessage.content += payload.content || ''
+          agentTypewriter.enqueue(responseMessage, payload.content || '')
         }
         if (type === 'result') {
           hasResult = true
-          responseMessage.thinking = false
-          responseMessage.error = false
-          responseMessage.content = payload.answer || responseMessage.content || '我暂时没有查到结果。'
+          responseMessage.taskPlanVisible = false
+          resultPromise = (async () => {
+            await agentTypewriter.waitForEmpty(responseMessage)
+            responseMessage.thinking = false
+            responseMessage.error = false
+            agentTypewriter.calibrate(responseMessage, payload.answer || responseMessage.content || '我暂时没有查到结果。')
+          })()
           responseMessage.cards = payload.cards || []
           responseMessage.actions = payload.actions || []
           responseMessage.approvalRequest = payload.approvalRequest || null
@@ -558,6 +616,8 @@ export function useAgentWorkspace({ route, router }) {
           responseMessage.importProcessingOptions = { watermarkEnabled: Boolean(payload.importProposal?.processingOptions?.watermarkEnabled), commentBurnEnabled: Boolean(payload.importProposal?.processingOptions?.commentBurnEnabled) }
           responseMessage.candidateAnalysisProposal = payload.candidateAnalysisProposal || null
           responseMessage.candidateAnalysisResult = ''
+          responseMessage.workflowRun = null
+          responseMessage.workflowRunId = ''
           responseMessage.agentTasks = []
           responseMessage.executionProposal = payload.executionProposal || null
           responseMessage.selectedExecutionAccountIds = defaultExecutionAccountIds(payload.executionProposal)
@@ -585,10 +645,13 @@ export function useAgentWorkspace({ route, router }) {
         if (type === 'error') throw new Error(payload.message || 'Agent 暂时不可用')
         void scrollAgentMessages()
       })
+      if (resultPromise) await resultPromise
       if (!hasResult) throw new Error('Agent 响应中断，请重试。')
     } catch (error) {
+      agentTypewriter.cancel(responseMessage)
       responseMessage.thinking = false
       responseMessage.error = true
+      responseMessage.taskPlanVisible = false
       responseMessage.content = error.message || 'Agent 暂时不可用，请稍后再试。'
       ElMessage.error(error.message || 'Agent 暂时不可用')
     } finally {
@@ -641,7 +704,7 @@ export function useAgentWorkspace({ route, router }) {
     }
   }
 
-  const showAgentMessageTools = message => Boolean(message?.content && (message.role === 'user' || (message.role === 'assistant' && !message.thinking && !message.error)))
+  const showAgentMessageTools = message => Boolean(message?.content && (message.role === 'user' || (message.role === 'assistant' && !message.thinking && !message.error && !message.isStreaming && !message.isTyping)))
   const copyAgentMessage = async message => {
     try {
       await navigator.clipboard.writeText(message.content)
@@ -877,6 +940,8 @@ export function useAgentWorkspace({ route, router }) {
       message.importResult = `已导入 ${data.createdCount || 0} 个线索，重复 ${data.duplicateCount || 0} 个。`
       completeAgentTaskPlan(message, message.importResult)
       message.agentTasks = [...(data.downloadJobs || []), ...(data.workflowJobs || [])].map(mapAgentWorkflowTask)
+      message.workflowRun = data.workflowRun || null
+      message.workflowRunId = data.workflowRun?.id || ''
       watchAgentWorkflowTasks(message)
       ElMessage.success(message.importResult)
       window.dispatchEvent(new CustomEvent('vidferry:youtube-leads-imported'))
@@ -913,6 +978,8 @@ export function useAgentWorkspace({ route, router }) {
       const data = response?.data || {}
       proposal.status = 'submitted'
       proposal.analysisJobs = data.analysisJobs || []
+      message.workflowRun = data.workflowRun || null
+      message.workflowRunId = data.workflowRun?.id || ''
       message.candidateAnalysisResult = data.message || '候选音频深度分析任务已创建。'
       watchCandidateAnalysisTasks(message)
       ElMessage.success(message.candidateAnalysisResult)
@@ -983,6 +1050,8 @@ export function useAgentWorkspace({ route, router }) {
       message.executionResult = response?.data?.message || `${proposal.actionLabel}任务已创建。`
       completeAgentTaskPlan(message, message.executionResult)
       const jobs = response?.data?.jobs || (response?.data?.job ? [response.data.job] : [])
+      message.workflowRun = response?.data?.workflowRun || null
+      message.workflowRunId = response?.data?.workflowRun?.id || ''
       if (jobs.length) {
         message.agentTasks = jobs.map(mapAgentWorkflowTask)
         watchAgentWorkflowTasks(message)
@@ -1049,7 +1118,7 @@ export function useAgentWorkspace({ route, router }) {
       ...step,
       status: completed.has(step.id) ? 'completed' : step.id === waitingId ? 'waiting_user' : 'pending'
     }))
-    plan.status = completed ? 'completed' : waitingId ? 'waiting_user' : plan.status
+    plan.status = proposal.status === 'confirmed' ? 'completed' : waitingId ? 'waiting_user' : plan.status
     plan.waitingFor = proposal.status === 'selecting_video'
       ? 'video_selection'
       : proposal.status === 'ready'
@@ -1080,6 +1149,7 @@ export function useAgentWorkspace({ route, router }) {
     canConfirmCandidateAnalysis, confirmCandidateAnalysis,
     normalizeExecutionAccountSelection, canConfirmAgentExecution, confirmAgentExecution,
     agentWorkflowStatusLabel, agentWorkflowStageLabel,
+    workflowControlAction, controlAgentWorkflow,
     agentTaskNeedsPublishConfirmation, resolveAgentTaskPublishConfirmation,
     updateAgentCopywritingProposal, handleAgentCopywritingSaved
   }

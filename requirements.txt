@@ -18,7 +18,7 @@ argon2-cffi==25.1.0
 psycopg[binary,pool]>=3.2,<4
 
 # Core HTTP/logging/config
-requests==2.32.3
+requests==2.34.2
 loguru==0.7.3
 
 # Video download, ASR, translation, and media processing

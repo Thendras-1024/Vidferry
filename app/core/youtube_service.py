@@ -483,7 +483,10 @@ def _attach_processed_versions_for_videos(cursor, videos, owner_user_id):
         return videos
 
     cursor.execute(f'''
-    SELECT * FROM file_records
+    SELECT id, asset_id, filename, original_filename, filesize, upload_time,
+           file_path, storage_key, storage_backend, source_type, source_video_id,
+           status, duration, duration_seconds, metadata
+    FROM file_records
     WHERE source_type = 'youtube_processed'
       AND owner_user_id = %s
       AND status != 'purged'
@@ -677,7 +680,7 @@ def list_youtube_videos(params=None, owner_user_id=None):
         raise PermissionError("登录用户不能为空")
     init_youtube_video_table()
     params = params or {}
-    page = _parse_positive_int(params.get("page"), 1, 1, 100000)
+    page = _parse_positive_int(params.get("page"), 1, 1, 1000)
     page_size = _parse_positive_int(params.get("pageSize"), 20, 1, 100)
     offset = (page - 1) * page_size
     with _db_connect() as conn:
@@ -699,7 +702,23 @@ def list_youtube_videos(params=None, owner_user_id=None):
             order_sql = sort_sql
             query_values = values + [page_size, offset]
         cursor.execute('''
-        SELECT youtube_videos.*,
+        SELECT youtube_videos.id, youtube_videos.video_id, youtube_videos.title,
+               youtube_videos.channel, youtube_videos.subscribers, youtube_videos.published_at,
+               youtube_videos.url, youtube_videos.thumbnail, youtube_videos.duration,
+               youtube_videos.query, youtube_videos.download_status, youtube_videos.publish_status,
+               youtube_videos.translate_status, youtube_videos.downloaded_file_path,
+               youtube_videos.processed_file_path, youtube_videos.transcript_status,
+               youtube_videos.transcript_file_path, youtube_videos.transcript_language,
+               youtube_videos.analysis_status, youtube_videos.analysis_result,
+               youtube_videos.publish_draft, youtube_videos.analysis_updated_at,
+               youtube_videos.group_id, youtube_videos.created_at, youtube_videos.updated_at,
+               youtube_videos.owner_user_id, youtube_videos.editing_body_path,
+               youtube_videos.editing_ass_path, youtube_videos.editing_body_signature,
+               youtube_videos.editing_intro_signature, youtube_videos.editing_highlight_snapshot,
+               youtube_videos.editing_intro_status, youtube_videos.comment_burn_snapshot,
+               youtube_videos.comment_burn_signature, youtube_videos.comment_burn_status,
+               youtube_videos.local_files_state, youtube_videos.retention_anchor_at,
+               youtube_videos.local_files_purged_at, youtube_videos.purge_error,
                (SELECT name FROM youtube_video_groups WHERE id = youtube_videos.group_id) AS group_name,
                COALESCE((SELECT is_default FROM youtube_video_groups WHERE id = youtube_videos.group_id), 0) AS group_is_default
         FROM youtube_videos

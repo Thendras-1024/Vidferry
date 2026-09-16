@@ -113,6 +113,7 @@ def _scheduled_task_payload(cursor, row):
 
 
 def create_scheduled_publish_task(data):
+    started_at = time.perf_counter()
     data = data or {}
     scheduled_at = _parse_scheduled_publish_time(data.get("scheduledAt"))
     targets = normalize_publish_targets(data)
@@ -131,6 +132,10 @@ def create_scheduled_publish_task(data):
     task_id = uuid.uuid4().hex
     now = _now_iso()
     video = _get_youtube_video_record(video_id, owner_user_id) or {}
+    backend_logger.info(
+        "scheduled publish create started : task_id = %s | video_id = %s | scheduled_at = %s | target_count = %s",
+        task_id, video_id, scheduled_at.strftime("%Y-%m-%d %H:%M:%S"), len(targets),
+    )
 
     with _db_connect() as conn:
         conn.row_factory = True
@@ -181,12 +186,17 @@ def create_scheduled_publish_task(data):
             "SELECT * FROM scheduled_publish_tasks WHERE id = %s AND owner_user_id = %s",
             (task_id, owner_user_id),
         )
-        return _scheduled_task_payload(cursor, cursor.fetchone())
+        payload = _scheduled_task_payload(cursor, cursor.fetchone())
+    backend_logger.info(
+        "scheduled publish create completed : task_id = %s | status = scheduled | target_count = %s | duration_ms = %s",
+        task_id, len(targets), int((time.perf_counter() - started_at) * 1000),
+    )
+    return payload
 
 
 def list_scheduled_publish_tasks(params=None, owner_user_id=None):
     params = params or {}
-    page = _parse_positive_int(params.get("page"), 1, 1, 100000)
+    page = _parse_positive_int(params.get("page"), 1, 1, 1000)
     page_size = _parse_positive_int(params.get("pageSize"), 20, 1, 100)
     status = str(params.get("status") or "all")
     keyword = str(params.get("keyword") or "").strip()
@@ -230,8 +240,10 @@ def list_scheduled_publish_tasks(params=None, owner_user_id=None):
 
 
 def cancel_scheduled_publish_task(task_id, owner_user_id=None):
+    started_at = time.perf_counter()
     owner_user_id = owner_user_id or _current_account_owner_id()
     now = _now_iso()
+    backend_logger.info("scheduled publish cancel started : task_id = %s", task_id)
     with _db_connect() as conn:
         conn.row_factory = True
         cursor = conn.cursor()
@@ -246,7 +258,12 @@ def cancel_scheduled_publish_task(task_id, owner_user_id=None):
         cursor.execute("UPDATE published_youtube_materials SET deleted_at = %s, updated_at = %s WHERE publish_task_id = %s AND owner_user_id = %s AND status = 'queued' AND deleted_at IS NULL", (now, now, task_id, owner_user_id))
         conn.commit()
         cursor.execute("SELECT * FROM scheduled_publish_tasks WHERE id = %s AND owner_user_id = %s", (task_id, owner_user_id))
-        return _scheduled_task_payload(cursor, cursor.fetchone())
+        payload = _scheduled_task_payload(cursor, cursor.fetchone())
+    backend_logger.info(
+        "scheduled publish cancel completed : task_id = %s | status = cancelled | duration_ms = %s",
+        task_id, int((time.perf_counter() - started_at) * 1000),
+    )
+    return payload
 
 
 def _claim_due_scheduled_publish_task():
@@ -263,7 +280,13 @@ def _claim_due_scheduled_publish_task():
         overdue = int(scheduled_at < current_minute)
         cursor.execute("UPDATE scheduled_publish_tasks SET status = 'running', overdue = %s, message = %s, started_at = %s, updated_at = %s WHERE id = %s AND status = 'scheduled'", (overdue, "逾期补发" if overdue else "正在执行", now, now, row["id"]))
         conn.commit()
-        return row["id"] if cursor.rowcount == 1 else ""
+        task_id = row["id"] if cursor.rowcount == 1 else ""
+    if task_id:
+        backend_logger.info(
+            "scheduled publish claimed : task_id = %s | scheduled_at = %s | overdue = %s | status = running",
+            task_id, scheduled_at.strftime("%Y-%m-%d %H:%M:%S"), overdue,
+        )
+    return task_id
 
 
 def _scheduled_publish_content(video_id, owner_user_id):
@@ -368,6 +391,10 @@ def run_scheduled_publish_task(task_id):
             publish_task_id=task_id,
         )
     except PublishQueueFullError as exc:
+        backend_logger.warning(
+            "scheduled publish enqueue deferred : task_id = %s | status = scheduled | fallback = rescheduled | error_type = %s",
+            task_id, type(exc).__name__,
+        )
         now = _now_iso()
         with _db_connect() as conn:
             conn.execute(
@@ -376,9 +403,17 @@ def run_scheduled_publish_task(task_id):
             )
         return _load_scheduled_task_payload(task_id)
     except Exception as exc:
+        backend_logger.exception(
+            "scheduled publish enqueue failed : task_id = %s | status = failed | error_type = %s",
+            task_id, type(exc).__name__,
+        )
         fail_scheduled_publish_task(task_id, str(exc))
         return _load_scheduled_task_payload(task_id)
     if dispatch_task.get("status") == "waiting_existing":
+        backend_logger.info(
+            "scheduled publish waiting existing : task_id = %s | status = waiting_existing",
+            task_id,
+        )
         now = _now_iso()
         with _db_connect() as conn:
             conn.execute(
@@ -387,10 +422,15 @@ def run_scheduled_publish_task(task_id):
             )
         return _load_scheduled_task_payload(task_id)
     if dispatch_task.get("status") in {"reused", "uncertain"}:
+        backend_logger.info(
+            "scheduled publish dispatch resolved : task_id = %s | status = %s",
+            task_id, dispatch_task.get("status"),
+        )
         return _load_scheduled_task_payload(task_id)
     now = _now_iso()
     with _db_connect() as conn:
         conn.execute("UPDATE scheduled_publish_tasks SET status = 'queued', message = '已进入发布队列', updated_at = %s WHERE id = %s AND status = 'running'", (now, task_id))
+    backend_logger.info("scheduled publish queued : task_id = %s | status = queued", task_id)
     return _load_scheduled_task_payload(task_id)
 
 
@@ -408,6 +448,10 @@ def finish_scheduled_publish_dispatch(task_id, results, status, message):
         aggregated = _aggregate_scheduled_task_status(cursor, task_id)
         final_status = aggregated[0] if aggregated else status
         cursor.execute("UPDATE scheduled_publish_tasks SET status = %s, message = %s, finished_at = %s, updated_at = %s WHERE id = %s", (final_status, clean_display_text(message), now, now, task_id))
+    backend_logger.info(
+        "scheduled publish dispatch completed : task_id = %s | status = %s | target_count = %s | duration_ms = %s",
+        task_id, final_status, len(by_platform), sum(int(item.get("durationMs") or 0) for item in by_platform.values()),
+    )
 
 
 def _run_scheduled_publish_task_direct(task_id):
