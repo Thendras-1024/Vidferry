@@ -15,6 +15,12 @@ from pathlib import Path as _Path
 _CANDIDATE_ANALYSIS_VERSION = "candidate-v1"
 _CANDIDATE_ANALYSIS_ACTIVE = {"queued", "running", "paused"}
 _CANDIDATE_ANALYSIS_TERMINAL = {"success", "failed", "cancelled"}
+_CANDIDATE_ANALYSIS_RETRYABLE = _CANDIDATE_ANALYSIS_TERMINAL | {"partial", "needs_verification", "abnormal"}
+_CANDIDATE_JOB_COLUMNS = (
+    "id, owner_user_id, session_id, video_id, source_url, title, channel, metadata_snapshot, "
+    "analysis_version, status, step, message, progress, transcript_file_path, result, "
+    "error_reason, control_state, created_at, started_at, finished_at, updated_at"
+)
 _CANDIDATE_HOOK_PATTERNS = (
     r"\?", r"\b(?:why|how|what|secret|mistake|warning|truth|never)\b",
     r"(?:为什么|怎么|如何|真相|注意|千万|别再|秘密|误区|警告)",
@@ -67,12 +73,22 @@ def _candidate_job_payload(row):
     }
 
 
-def get_candidate_analysis_job(job_id, session_id=""):
+def _candidate_owner():
+    owner = _agent_current_user_id()
+    if owner is None:
+        raise PermissionError("登录用户不能为空")
+    return int(owner)
+
+
+def _candidate_get_job(job_id, *, owner_user_id=None, session_id=""):
     init_database_tables()
     with _db_connect(row_factory=True) as conn:
         cursor = conn.cursor()
         values = [str(job_id or "").strip()]
-        sql = "SELECT * FROM candidate_analysis_jobs WHERE id = %s"
+        sql = f"SELECT {_CANDIDATE_JOB_COLUMNS} FROM candidate_analysis_jobs WHERE id = %s"
+        if owner_user_id is not None:
+            sql += " AND owner_user_id = %s"
+            values.append(int(owner_user_id))
         if session_id:
             sql += " AND session_id = %s"
             values.append(str(session_id).strip())
@@ -83,9 +99,13 @@ def get_candidate_analysis_job(job_id, session_id=""):
     return _candidate_job_payload(row)
 
 
+def get_candidate_analysis_job(job_id, session_id=""):
+    return _candidate_get_job(job_id, owner_user_id=_candidate_owner(), session_id=session_id)
+
+
 def _candidate_update_job(job_id, **changes):
     if not changes:
-        return get_candidate_analysis_job(job_id)
+        return _candidate_get_job(job_id)
     allowed = {
         "status", "step", "message", "progress", "transcript_file_path", "result",
         "error_reason", "control_state", "started_at", "finished_at",
@@ -98,38 +118,38 @@ def _candidate_update_job(job_id, **changes):
         fields.append(f"{key} = %s")
         values.append(_json.dumps(value, ensure_ascii=False) if key == "result" else value)
     if not fields:
-        return get_candidate_analysis_job(job_id)
+        return _candidate_get_job(job_id)
     fields.append("updated_at = %s")
     values.append(_candidate_now())
     values.append(str(job_id))
     with _db_connect() as conn:
         conn.execute(f"UPDATE candidate_analysis_jobs SET {', '.join(fields)} WHERE id = %s", values)
         conn.commit()
-    return get_candidate_analysis_job(job_id)
+    return _candidate_get_job(job_id)
 
 
-def _candidate_latest_reusable_job(cursor, video_id):
+def _candidate_latest_reusable_job(cursor, owner_user_id, video_id):
     cursor.execute(
         """
-        SELECT * FROM candidate_analysis_jobs
-        WHERE video_id = %s AND analysis_version = %s AND status = 'success'
+        SELECT id, transcript_file_path, result FROM candidate_analysis_jobs
+        WHERE owner_user_id = %s AND video_id = %s AND analysis_version = %s AND status = 'success'
         ORDER BY finished_at DESC, updated_at DESC
         LIMIT 1
         """,
-        (video_id, _CANDIDATE_ANALYSIS_VERSION),
+        (owner_user_id, video_id, _CANDIDATE_ANALYSIS_VERSION),
     )
     return cursor.fetchone()
 
 
-def _candidate_active_job(cursor, video_id):
+def _candidate_active_job(cursor, owner_user_id, video_id):
     cursor.execute(
-        """
-        SELECT * FROM candidate_analysis_jobs
-        WHERE video_id = %s AND analysis_version = %s AND status IN ('queued', 'running', 'paused')
+        f"""
+        SELECT {_CANDIDATE_JOB_COLUMNS} FROM candidate_analysis_jobs
+        WHERE owner_user_id = %s AND video_id = %s AND analysis_version = %s AND status IN ('queued', 'running', 'paused')
         ORDER BY created_at DESC
         LIMIT 1
         """,
-        (video_id, _CANDIDATE_ANALYSIS_VERSION),
+        (owner_user_id, video_id, _CANDIDATE_ANALYSIS_VERSION),
     )
     return cursor.fetchone()
 
@@ -140,6 +160,9 @@ def create_candidate_analysis_jobs(session_id, candidates):
     session_id = str(session_id or "").strip()
     if not session_id:
         raise ValueError("缺少 Agent 会话标识")
+    owner_user_id = _candidate_owner()
+    if not get_agent_session(session_id):
+        raise PermissionError("Agent 会话不存在或不属于当前用户")
     normalized = []
     seen = set()
     for item in candidates or []:
@@ -173,7 +196,7 @@ def create_candidate_analysis_jobs(session_id, candidates):
     with _db_connect(row_factory=True) as conn:
         cursor = conn.cursor()
         for item in normalized:
-            cached = _candidate_latest_reusable_job(cursor, item["id"])
+            cached = _candidate_latest_reusable_job(cursor, owner_user_id, item["id"])
             if cached:
                 cached_result = _candidate_json(cached["result"])
                 content_score = int(cached_result.get("contentScore") or 0)
@@ -186,13 +209,13 @@ def create_candidate_analysis_jobs(session_id, candidates):
                 cursor.execute(
                     """
                     INSERT INTO candidate_analysis_jobs (
-                        id, session_id, video_id, source_url, title, channel, metadata_snapshot,
+                        id, owner_user_id, session_id, video_id, source_url, title, channel, metadata_snapshot,
                         analysis_version, status, step, message, progress, transcript_file_path, result,
                         created_at, started_at, finished_at, updated_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'success', 'done', %s, 100, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'success', 'done', %s, 100, %s, %s, %s, %s, %s, %s)
                     """,
                     (
-                        job_id, session_id, item["id"], item["url"], item["title"], item["channel"],
+                        job_id, owner_user_id, session_id, item["id"], item["url"], item["title"], item["channel"],
                         _json.dumps(item["metadata"], ensure_ascii=False), _CANDIDATE_ANALYSIS_VERSION,
                         "已复用此前的候选音频分析结果", cached["transcript_file_path"] or "",
                         _json.dumps(cached_result, ensure_ascii=False), now, now, now, now,
@@ -207,7 +230,7 @@ def create_candidate_analysis_jobs(session_id, candidates):
                     "cached": True,
                 })
                 continue
-            active = _candidate_active_job(cursor, item["id"])
+            active = _candidate_active_job(cursor, owner_user_id, item["id"])
             if active and str(active["session_id"] or "") == session_id:
                 created.append(_candidate_job_payload(active))
                 continue
@@ -216,12 +239,12 @@ def create_candidate_analysis_jobs(session_id, candidates):
             cursor.execute(
                 """
                 INSERT INTO candidate_analysis_jobs (
-                    id, session_id, video_id, source_url, title, channel, metadata_snapshot,
+                    id, owner_user_id, session_id, video_id, source_url, title, channel, metadata_snapshot,
                     analysis_version, status, step, message, progress, created_at, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'queued', 'queued', %s, 0, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', 'queued', %s, 0, %s, %s)
                 """,
                 (
-                    job_id, session_id, item["id"], item["url"], item["title"], item["channel"],
+                    job_id, owner_user_id, session_id, item["id"], item["url"], item["title"], item["channel"],
                     _json.dumps(item["metadata"], ensure_ascii=False), _CANDIDATE_ANALYSIS_VERSION,
                     "等待音频深度分析", now, now,
                 ),
@@ -250,7 +273,7 @@ def create_candidate_analysis_jobs(session_id, candidates):
         conn.commit()
     for job_id in queued_ids:
         try:
-            _submit_background_task("candidate_analysis", run_candidate_analysis_job, job_id)
+            _submit_background_task("candidate_analysis", run_candidate_analysis_job, job_id, owner_user_id=owner_user_id)
         except Exception as exc:
             _candidate_update_job(job_id, status="failed", step="failed", message="候选分析任务未能排队", error_reason=str(exc), finished_at=_candidate_now())
     return created
@@ -280,12 +303,13 @@ def control_candidate_analysis_job(job_id, action, *, session_id=None):
     with _db_connect() as conn:
         conn.row_factory = True
         cursor = conn.cursor()
-        where_sql = "id = %s"
-        values = [str(job_id)]
+        owner_user_id = _candidate_owner()
+        where_sql = "id = %s AND owner_user_id = %s"
+        values = [str(job_id), owner_user_id]
         if session_id:
             where_sql += " AND session_id = %s"
             values.append(str(session_id))
-        cursor.execute(f"SELECT * FROM candidate_analysis_jobs WHERE {where_sql} FOR UPDATE", values)
+        cursor.execute(f"SELECT {_CANDIDATE_JOB_COLUMNS} FROM candidate_analysis_jobs WHERE {where_sql} FOR UPDATE", values)
         row = cursor.fetchone()
         if not row:
             raise LookupError("候选分析任务不存在")
@@ -293,37 +317,37 @@ def control_candidate_analysis_job(job_id, action, *, session_id=None):
         if action == "cancel" and status not in _CANDIDATE_ANALYSIS_TERMINAL:
             if status in {"queued", "paused"}:
                 cursor.execute(
-                    "UPDATE candidate_analysis_jobs SET status = 'cancelled', step = 'cancelled', message = '任务已取消', control_state = '', finished_at = %s, updated_at = %s WHERE id = %s",
-                    (_candidate_now(), _candidate_now(), str(job_id)),
+                    "UPDATE candidate_analysis_jobs SET status = 'cancelled', step = 'cancelled', message = '任务已取消', control_state = '', finished_at = %s, updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                    (_candidate_now(), _candidate_now(), str(job_id), owner_user_id),
                 )
             else:
                 cursor.execute(
-                    "UPDATE candidate_analysis_jobs SET control_state = 'cancel_requested', message = '已请求取消，任务将在当前阶段结束后停止', updated_at = %s WHERE id = %s",
-                    (_candidate_now(), str(job_id)),
+                    "UPDATE candidate_analysis_jobs SET control_state = 'cancel_requested', message = '已请求取消，任务将在当前阶段结束后停止', updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                    (_candidate_now(), str(job_id), owner_user_id),
                 )
         elif action == "pause":
             if status == "queued":
                 cursor.execute(
-                    "UPDATE candidate_analysis_jobs SET status = 'paused', step = 'paused', message = '任务已暂停', control_state = 'paused', updated_at = %s WHERE id = %s",
-                    (_candidate_now(), str(job_id)),
+                    "UPDATE candidate_analysis_jobs SET status = 'paused', step = 'paused', message = '任务已暂停', control_state = 'paused', updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                    (_candidate_now(), str(job_id), owner_user_id),
                 )
             elif status == "running":
                 cursor.execute(
-                    "UPDATE candidate_analysis_jobs SET control_state = 'pause_requested', message = '已请求暂停，任务将在当前阶段结束后暂停', updated_at = %s WHERE id = %s",
-                    (_candidate_now(), str(job_id)),
+                    "UPDATE candidate_analysis_jobs SET control_state = 'pause_requested', message = '已请求暂停，任务将在当前阶段结束后暂停', updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                    (_candidate_now(), str(job_id), owner_user_id),
                 )
         elif action == "resume" and status == "paused":
             cursor.execute(
-                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已恢复，等待后台执行', control_state = '', finished_at = NULL, updated_at = %s WHERE id = %s",
-                (_candidate_now(), str(job_id)),
+                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已恢复，等待后台执行', control_state = '', finished_at = NULL, updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                (_candidate_now(), str(job_id), owner_user_id),
             )
-        elif action == "retry" and (status in _CANDIDATE_ANALYSIS_TERMINAL or status == "paused"):
+        elif action == "retry" and (status in _CANDIDATE_ANALYSIS_RETRYABLE or status == "paused"):
             cursor.execute(
-                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已重新排队，等待后台执行', progress = 0, control_state = '', error_reason = '', started_at = NULL, finished_at = NULL, updated_at = %s WHERE id = %s",
-                (_candidate_now(), str(job_id)),
+                "UPDATE candidate_analysis_jobs SET status = 'queued', step = 'queued', message = '已重新排队，等待后台执行', progress = 0, control_state = '', error_reason = '', started_at = NULL, finished_at = NULL, updated_at = %s WHERE id = %s AND owner_user_id = %s",
+                (_candidate_now(), str(job_id), owner_user_id),
             )
         conn.commit()
-    return get_candidate_analysis_job(job_id)
+    return _candidate_get_job(job_id, owner_user_id=owner_user_id, session_id=session_id or "")
 
 
 class _CandidateAnalysisStopped(Exception):
@@ -331,7 +355,7 @@ class _CandidateAnalysisStopped(Exception):
 
 
 def _candidate_control_checkpoint(job_id):
-    job = get_candidate_analysis_job(job_id)
+    job = _candidate_get_job(job_id)
     state = job.get("controlState") or ""
     if state == "cancel_requested":
         _candidate_update_job(
@@ -536,8 +560,8 @@ def _candidate_final_result(job, segments):
 
 def run_candidate_analysis_job(job_id):
     if not _candidate_claim_job(job_id):
-        return get_candidate_analysis_job(job_id)
-    job = get_candidate_analysis_job(job_id)
+        return _candidate_get_job(job_id)
+    job = _candidate_get_job(job_id)
     metadata = job.get("metadata") or {}
     duration = float(metadata.get("durationSeconds") or 0)
     if duration > CANDIDATE_ANALYSIS_MAX_DURATION_SECONDS:
@@ -577,7 +601,7 @@ def run_candidate_analysis_job(job_id):
             transcript_file_path=str(transcript_path), result=result, error_reason="", finished_at=_candidate_now(),
         )
     except _CandidateAnalysisStopped:
-        return get_candidate_analysis_job(job_id)
+        return _candidate_get_job(job_id)
     except Exception as exc:
         backend_logger.exception("candidate analysis failed : job_id = %s | error_type = %s", job_id, exc.__class__.__name__)
         return _candidate_update_job(

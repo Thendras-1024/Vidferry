@@ -820,6 +820,18 @@ def test_agent_workflow_status_preserves_partial_result():
     assert backend._agent_workflow_status(["paused", "paused"]) == "paused"
 
 
+def test_agent_workflow_status_matrix_keeps_active_and_verification_states():
+    backend = _backend()
+
+    assert backend._agent_workflow_status(["failed", "running"]) == "running"
+    assert backend._agent_workflow_status(["failed", "queued"]) == "queued"
+    assert backend._agent_workflow_status(["failed", "waiting_confirmation"]) == "waiting_confirmation"
+    assert backend._agent_workflow_status(["partial"]) == "partial"
+    assert backend._agent_workflow_status(["needs_verification"]) == "needs_verification"
+    assert backend._agent_workflow_status(["cancelled", "cancelled"]) == "cancelled"
+    assert backend._agent_workflow_status(["unknown_state"]) == "needs_verification"
+
+
 def test_candidate_analysis_confirmation_claims_without_reentrant_lock(monkeypatch):
     backend = _backend()
     proposal_id = "candidate-proposal-1"
@@ -863,7 +875,7 @@ def test_agent_workflow_retry_requeues_failed_candidate_analysis(monkeypatch):
 
     backend.control_agent_workflow_run("run-1", "retry")
 
-    assert submitted == [(("candidate_analysis", backend.run_candidate_analysis_job, "candidate-1"), {})]
+    assert submitted == [(("candidate_analysis", backend.run_candidate_analysis_job, "candidate-1"), {"owner_user_id": 7})]
 
 
 def test_agent_workflow_retry_does_not_duplicate_queued_candidate(monkeypatch):

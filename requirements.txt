@@ -16,6 +16,7 @@ Flask[async]==3.1.1
 flask-cors==6.0.0
 argon2-cffi==25.1.0
 psycopg[binary,pool]>=3.2,<4
+redis>=5,<7
 
 # Core HTTP/logging/config
 requests==2.34.2

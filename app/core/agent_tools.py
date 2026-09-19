@@ -1,4 +1,4 @@
-"""Agent 只读查询工具:视频、账号、发布记录和平台数据查询。"""
+"""Agent 工具规格与视频、账号、发布记录和平台数据查询。"""
 
 
 from __future__ import annotations

@@ -25,6 +25,16 @@ def test_agent_workflow_migration_adds_control_to_all_supported_jobs():
     assert content.count("ADD COLUMN IF NOT EXISTS control_state") == 2
 
 
+def test_candidate_analysis_ownership_migration_backfills_and_indexes_owner_scope():
+    migration = Path("app/db/migrations/postgresql/V047__candidate_analysis_ownership.sql")
+    content = migration.read_text(encoding="utf-8")
+    assert "owner_user_id BIGINT" in content
+    assert "UPDATE candidate_analysis_jobs" in content
+    assert "agent_sessions" in content
+    assert "idx_candidate_analysis_jobs_owner_session_created" in content
+    assert "idx_candidate_analysis_jobs_owner_video_version_status" in content
+
+
 def test_phone_auto_registration_migration_adds_profile_and_challenge_fields():
     migration = Path("app/db/migrations/postgresql/V032__phone_auto_registration.sql")
 

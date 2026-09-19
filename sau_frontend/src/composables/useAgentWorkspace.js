@@ -1,4 +1,4 @@
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { agentApi } from '@/api/agent'
 import { youtubeApi } from '@/api/youtube'
@@ -110,8 +110,7 @@ export function useAgentWorkspace({ route, router }) {
   let restoringSessionId = ''
   let restoreSequence = 0
   let agentCompactionTimer = null
-  const agentTaskPollers = new Map()
-  const candidateAnalysisPollers = new Map()
+  const workflowPollers = new Map()
   let agentInputLimitNotified = false
 
   const formatTokenCount = value => {
@@ -202,7 +201,7 @@ export function useAgentWorkspace({ route, router }) {
     publishConfirmationRequired: Boolean(job.publishConfirmationRequired)
   })
 
-  const isAgentWorkflowActive = task => ['queued', 'running', 'paused', 'waiting_confirmation', 'waiting_publish'].includes(task?.status)
+  const isAgentWorkflowActive = task => ['queued', 'running', 'waiting_publish'].includes(task?.status)
   const agentWorkflowStatusLabel = task => {
     if (task?.status === 'missing') return '任务记录不存在'
     if (task?.status === 'failed' || task?.status === 'abnormal') return '失败'
@@ -220,42 +219,42 @@ export function useAgentWorkspace({ route, router }) {
     publish: '发布', publish_confirmation: '发布确认', done: '完成', failed: '失败'
   }[task?.step] || task?.step || '处理中')
 
-  const refreshAgentWorkflowTasks = async message => {
-    const tasks = message?.agentTasks || []
-    if (!tasks.length) return false
-    const updates = await Promise.all(tasks.map(async task => {
-      try {
-        const response = await youtubeApi.getWorkflowJob(task.id, { silentError: true })
-        return mapAgentWorkflowTask(response?.data || task)
-      } catch (error) {
-        if (error?.response?.status === 404) {
-          return { ...task, status: 'missing', message: '任务记录已不存在，已停止更新', errorReason: '' }
-        }
-        return task
-      }
-    }))
-    message.agentTasks = updates
-    if (message.workflowRun?.id) {
-      try {
-        const response = await agentApi.getWorkflowRun(message.workflowRun.id)
-        if (response?.data) message.workflowRun = response.data
-      } catch {
-        // Run 查询失败时保留上次状态，单任务进度仍可展示。
-      }
+  const syncAgentWorkflowRun = (message, run) => {
+    if (!run) return
+    message.workflowRun = run
+    const jobs = (run.steps || []).map(step => step.job).filter(Boolean).map(mapAgentWorkflowTask)
+    message.agentTasks = jobs
+    const candidateJobs = (run.steps || []).filter(step => step.kind === 'candidate_analysis').map(step => step.job).filter(Boolean)
+    if (message.candidateAnalysisProposal && candidateJobs.length) {
+      message.candidateAnalysisProposal.analysisJobs = candidateJobs
+      const resultByVideoId = new Map(candidateJobs.filter(task => task?.result?.score !== undefined).map(task => [String(task.videoId), task.result]))
+      message.candidateAnalysisProposal.items = (message.candidateAnalysisProposal.items || []).map(item => ({ ...item, analysis: resultByVideoId.get(String(item.id)) || item.analysis || null }))
     }
-    return updates.some(isAgentWorkflowActive)
+  }
+
+  const refreshAgentWorkflowRun = async message => {
+    const runId = message?.workflowRun?.id || message?.workflowRunId
+    if (!runId) return false
+    try {
+      const response = await agentApi.getWorkflowRun(runId)
+      if (response?.data) syncAgentWorkflowRun(message, response.data)
+    } catch (error) {
+      if (error?.response?.status === 404) return false
+    }
+    return isAgentWorkflowActive(message?.workflowRun)
   }
 
   const watchAgentWorkflowTasks = message => {
     const key = message?.id
-    if (!key || !(message.agentTasks || []).some(isAgentWorkflowActive) || agentTaskPollers.has(key)) return
+    if (!key || !message?.workflowRun?.id || !isAgentWorkflowActive(message.workflowRun) || workflowPollers.has(key)) return
+    workflowPollers.set(key, true)
     const poll = async () => {
-      const active = await refreshAgentWorkflowTasks(message)
+      const active = await refreshAgentWorkflowRun(message)
       if (!active) {
-        agentTaskPollers.delete(key)
+        workflowPollers.delete(key)
         return
       }
-      agentTaskPollers.set(key, window.setTimeout(() => { void poll() }, 3000))
+      workflowPollers.set(key, window.setTimeout(() => { void poll() }, 5000))
     }
     void poll()
   }
@@ -290,7 +289,7 @@ export function useAgentWorkspace({ route, router }) {
     const status = message?.workflowRun?.status
     if (status === 'queued' || status === 'running') return { action: 'pause', label: '暂停' }
     if (status === 'paused') return { action: 'resume', label: '恢复' }
-    if (['partial', 'failed', 'abnormal', 'cancelled'].includes(status)) return { action: 'retry', label: '重试' }
+    if (['partial', 'needs_verification', 'failed', 'abnormal', 'cancelled'].includes(status)) return { action: 'retry', label: '重试' }
     return null
   }
 
@@ -300,63 +299,15 @@ export function useAgentWorkspace({ route, router }) {
     message.workflowControlling = action
     try {
       const response = await agentApi.controlWorkflowRun(runId, action)
-      if (response?.data) message.workflowRun = response.data
+      if (response?.data) syncAgentWorkflowRun(message, response.data)
       const labels = { cancel: '已请求取消工作流', pause: '已请求暂停工作流', resume: '工作流已恢复', retry: '工作流已重新排队' }
       ElMessage.success(labels[action] || '工作流状态已更新')
-      if (message?.candidateAnalysisProposal?.analysisJobs?.length) {
-        await refreshCandidateAnalysisTasks(message)
-        if (action === 'resume' || action === 'retry') watchCandidateAnalysisTasks(message)
-      }
       if (action === 'resume' || action === 'retry') watchAgentWorkflowTasks(message)
     } catch (error) {
       ElMessage.error(error?.response?.data?.msg || error?.message || '更新工作流状态失败')
     } finally {
       message.workflowControlling = ''
     }
-  }
-
-  const isCandidateAnalysisActive = task => ['queued', 'running'].includes(task?.status)
-  const refreshCandidateAnalysisTasks = async message => {
-    const proposal = message?.candidateAnalysisProposal
-    const tasks = proposal?.analysisJobs || []
-    if (!tasks.length || !agentSessionId.value) return false
-    const updates = await Promise.all(tasks.map(async task => {
-      try {
-        const response = await agentApi.getCandidateAnalysisJob(task.id, agentSessionId.value)
-        return response?.data || task
-      } catch (error) {
-        if (error?.response?.status === 404) {
-          return { ...task, status: 'missing', message: '候选分析任务已不存在，已停止更新', errorReason: '' }
-        }
-        return task
-      }
-    }))
-    proposal.analysisJobs = updates
-    const resultByVideoId = new Map(updates.filter(task => task?.result?.score !== undefined).map(task => [String(task.videoId), task.result]))
-    proposal.items = (proposal.items || []).map(item => ({ ...item, analysis: resultByVideoId.get(String(item.id)) || item.analysis || null }))
-    if (message.workflowRun?.id) {
-      try {
-        const response = await agentApi.getWorkflowRun(message.workflowRun.id)
-        if (response?.data) message.workflowRun = response.data
-      } catch {
-        // 保留上次 Run 状态，候选任务轮询不受影响。
-      }
-    }
-    return updates.some(isCandidateAnalysisActive)
-  }
-
-  const watchCandidateAnalysisTasks = message => {
-    const key = message?.id
-    if (!key || !(message?.candidateAnalysisProposal?.analysisJobs || []).some(isCandidateAnalysisActive) || candidateAnalysisPollers.has(key)) return
-    const poll = async () => {
-      const active = await refreshCandidateAnalysisTasks(message)
-      if (!active) {
-        candidateAnalysisPollers.delete(key)
-        return
-      }
-      candidateAnalysisPollers.set(key, window.setTimeout(() => { void poll() }, 3000))
-    }
-    void poll()
   }
 
   const mapAgentHistoryMessage = (message, activeApproval = null) => {
@@ -451,12 +402,14 @@ export function useAgentWorkspace({ route, router }) {
     if (activeUserId.value && activeUserId.value !== nextUserId) clearUserWorkspaceStorage(activeUserId.value)
     removeLegacyWorkspaceStorage()
     activeUserId.value = nextUserId
+    clearAgentWorkflowPollers()
     resetAgentWorkspaceState()
     agentSessionId.value = localStorage.getItem(agentStorageKey(AGENT_SESSION_ID_KEY)) || ''
     agentSessionMeta.value = readSessionMeta(nextUserId)
     void refreshAgentVideoSelection()
   }
   const clearAgentWorkspace = () => {
+    clearAgentWorkflowPollers()
     if (activeUserId.value) clearUserWorkspaceStorage(activeUserId.value)
     resetAgentWorkspaceState()
     agentSessionMeta.value = {}
@@ -491,10 +444,6 @@ export function useAgentWorkspace({ route, router }) {
       applyAgentVideoSelection(selectionResponse?.data)
       const activeApproval = sessionResponse?.data?.context?.pendingApproval || null
       agentMessages.value = (messagesResponse?.data?.items || []).map(message => mapAgentHistoryMessage(message, activeApproval))
-      agentMessages.value.forEach(message => {
-        watchAgentWorkflowTasks(message)
-        watchCandidateAnalysisTasks(message)
-      })
       agentMessages.value.forEach(watchAgentWorkflowTasks)
       agentHasOlderMessages.value = Boolean(messagesResponse?.data?.hasMore)
       agentMessagesBeforeId.value = messagesResponse?.data?.nextBeforeId || null
@@ -526,10 +475,6 @@ export function useAgentWorkspace({ route, router }) {
         .map(message => mapAgentHistoryMessage(message, activeApproval))
         .filter(message => !existingIds.has(message.historyId))
       agentMessages.value = [...olderMessages, ...agentMessages.value]
-      olderMessages.forEach(message => {
-        watchAgentWorkflowTasks(message)
-        watchCandidateAnalysisTasks(message)
-      })
       olderMessages.forEach(watchAgentWorkflowTasks)
       agentHasOlderMessages.value = Boolean(response?.data?.hasMore)
       agentMessagesBeforeId.value = response?.data?.nextBeforeId || null
@@ -549,7 +494,15 @@ export function useAgentWorkspace({ route, router }) {
     if (event.currentTarget.scrollTop <= 8) void loadOlderAgentMessages()
   }
 
+  const clearAgentWorkflowPollers = () => {
+    for (const timer of workflowPollers.values()) {
+      if (timer !== true) window.clearTimeout(timer)
+    }
+    workflowPollers.clear()
+  }
+
   const newAgentConversation = () => {
+    clearAgentWorkflowPollers()
     resetAgentWorkspaceState({ preserveVideoSelection: true })
     const storageKey = agentStorageKey(AGENT_SESSION_ID_KEY)
     if (storageKey) localStorage.removeItem(storageKey)
@@ -566,6 +519,11 @@ export function useAgentWorkspace({ route, router }) {
     const storageKey = agentStorageKey(AGENT_SESSION_META_KEY)
     if (storageKey) localStorage.setItem(storageKey, JSON.stringify(agentSessionMeta.value))
   }
+
+  onUnmounted(() => {
+    clearAgentWorkflowPollers()
+    if (agentCompactionTimer) window.clearInterval(agentCompactionTimer)
+  })
   const updateAgentSessionMeta = (sessionId, changes) => {
     agentSessionMeta.value = { ...agentSessionMeta.value, [sessionId]: { ...agentSessionMeta.value[sessionId], ...changes } }
     persistAgentSessionMeta()
@@ -640,7 +598,7 @@ export function useAgentWorkspace({ route, router }) {
               pendingApproval: payload.approvalRequest || null
             }
           }
-          watchCandidateAnalysisTasks(responseMessage)
+          watchAgentWorkflowTasks(responseMessage)
         }
         if (type === 'error') throw new Error(payload.message || 'Agent 暂时不可用')
         void scrollAgentMessages()
@@ -940,7 +898,7 @@ export function useAgentWorkspace({ route, router }) {
       message.importResult = `已导入 ${data.createdCount || 0} 个线索，重复 ${data.duplicateCount || 0} 个。`
       completeAgentTaskPlan(message, message.importResult)
       message.agentTasks = [...(data.downloadJobs || []), ...(data.workflowJobs || [])].map(mapAgentWorkflowTask)
-      message.workflowRun = data.workflowRun || null
+      syncAgentWorkflowRun(message, data.workflowRun || null)
       message.workflowRunId = data.workflowRun?.id || ''
       watchAgentWorkflowTasks(message)
       ElMessage.success(message.importResult)
@@ -978,10 +936,10 @@ export function useAgentWorkspace({ route, router }) {
       const data = response?.data || {}
       proposal.status = 'submitted'
       proposal.analysisJobs = data.analysisJobs || []
-      message.workflowRun = data.workflowRun || null
+      syncAgentWorkflowRun(message, data.workflowRun || null)
       message.workflowRunId = data.workflowRun?.id || ''
       message.candidateAnalysisResult = data.message || '候选音频深度分析任务已创建。'
-      watchCandidateAnalysisTasks(message)
+      watchAgentWorkflowTasks(message)
       ElMessage.success(message.candidateAnalysisResult)
     } catch (error) {
       if ((error?.message || '').includes('已失效')) proposal.status = 'expired'
@@ -1050,7 +1008,7 @@ export function useAgentWorkspace({ route, router }) {
       message.executionResult = response?.data?.message || `${proposal.actionLabel}任务已创建。`
       completeAgentTaskPlan(message, message.executionResult)
       const jobs = response?.data?.jobs || (response?.data?.job ? [response.data.job] : [])
-      message.workflowRun = response?.data?.workflowRun || null
+      syncAgentWorkflowRun(message, response?.data?.workflowRun || null)
       message.workflowRunId = response?.data?.workflowRun?.id || ''
       if (jobs.length) {
         message.agentTasks = jobs.map(mapAgentWorkflowTask)
