@@ -209,7 +209,11 @@ def review_translated_segments(segments, target_language, job=None, job_id="", p
     current = []
     current_chars = 0
     for index, segment in enumerate(reviewed):
-        item_chars = len(str(segment.get("text") or "")) + len(str(segment.get("subtitle") or ""))
+        subtitle = _normalize_chinese_subtitle(segment.get("subtitle"))
+        segment["subtitle"] = subtitle
+        if not subtitle:
+            continue
+        item_chars = len(str(segment.get("text") or "")) + len(subtitle)
         if current and current_chars + item_chars > max_chars:
             batches.append(current)
             current = []
@@ -218,11 +222,15 @@ def review_translated_segments(segments, target_language, job=None, job_id="", p
         current_chars += item_chars
     if current:
         batches.append(current)
+    if not batches:
+        _log(job_id, "没有可修订的有效字幕")
+        mark("empty")
+        return reviewed
 
     context = {**(job if isinstance(job, dict) else {}), "sourceLanguage": source_language}
     total_batches = len(batches)
     concurrency = max(1, min(SUBTITLE_REVIEW_CONCURRENCY, total_batches))
-    total_segments = len(reviewed)
+    total_segments = sum(len(batch) for batch in batches)
     started_at = time.time()
     changed_count = 0
     fallback_count = 0

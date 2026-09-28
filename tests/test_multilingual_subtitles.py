@@ -194,3 +194,50 @@ def test_llm_review_uses_source_language_guidance(monkeypatch, source_language, 
     assert '"sourceLanguage": "' + source_language[:2] + '"' in calls[0][1]["content"]
     assert reviewed == [{"text": "source text", "subtitle": "修订字幕"}]
     assert review_metadata["status"] == "success"
+
+
+def test_llm_review_skips_empty_initial_subtitles(monkeypatch):
+    def fake_call_json_contract(**kwargs):
+        result = kwargs["validator"]({
+            "items": [
+                {"index": 0, "subtitle": "第一段修订"},
+                {"index": 2, "subtitle": "第三段修订"},
+            ],
+        })
+        return result, {"totalTokens": 1}, {"attemptCount": 1}
+
+    monkeypatch.setattr(subtitle_review, "SUBTITLE_LLM_REVIEW_ENABLED", True)
+    monkeypatch.setattr(subtitle_review, "TEXT_LLM_MODEL", "test-model")
+    monkeypatch.setattr(subtitle_review, "TEXT_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(subtitle_review, "TEXT_LLM_BASE_URL", "https://test.invalid")
+    monkeypatch.setattr(subtitle_review, "call_json_contract", fake_call_json_contract)
+
+    reviewed = subtitle_review.review_translated_segments(
+        [
+            {"text": "first", "subtitle": "第一段"},
+            {"text": ".", "subtitle": ""},
+            {"text": "third", "subtitle": "第三段"},
+        ],
+        "zh-CN",
+    )
+
+    assert [item["subtitle"] for item in reviewed] == ["第一段修订", "", "第三段修订"]
+
+
+def test_empty_translated_segment_is_not_rendered_or_reported_as_allocation_failure(capsys):
+    backend = create_backend_module()
+
+    rendered = backend._assign_translated_cues(
+        [
+            {"sourceSegmentIndex": 0, "text": "hello", "start": 0, "end": 1},
+            {"sourceSegmentIndex": 1, "text": ".", "start": 1, "end": 2},
+        ],
+        [
+            {"text": "hello", "subtitle": "你好"},
+            {"text": ".", "subtitle": ""},
+        ],
+        "en",
+    )
+
+    assert [item["subtitle"] for item in rendered] == ["你好"]
+    assert "字幕译文分配失败" not in capsys.readouterr().out

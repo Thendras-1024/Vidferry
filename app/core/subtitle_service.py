@@ -865,6 +865,8 @@ def _assign_translated_cues(cues, translated_segments, language, max_single_line
     for source_index, source_cues in by_source.items():
         source = translated_segments[source_index] if source_index is not None and source_index < len(translated_segments or []) else {}
         translated_text = str(source.get("subtitle") or "").strip()
+        if not translated_text:
+            continue
         active_cues = list(source_cues)
         allocated = _allocate_translated_cues(active_cues, translated_text)
 
