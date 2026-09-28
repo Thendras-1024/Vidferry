@@ -340,7 +340,7 @@ def _sync_notification_issues(issues, owner_user_id, resolve_stale=True):
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 1, 'active', 1, 0, %s, %s, %s)
                 ''', (owner_user_id, issue["type"], issue["severity"], issue["aggregateKey"], *values[2:6], now, now, now))
         if resolve_stale:
-            cursor.execute("SELECT id, aggregate_key FROM app_notifications WHERE owner_user_id = %s AND source_active = 1 AND notification_type NOT IN ('direct-publish-failed', 'publish-cookie-invalid')", (owner_user_id,))
+            cursor.execute("SELECT id, aggregate_key FROM app_notifications WHERE owner_user_id = %s AND source_active = 1 AND notification_type NOT IN ('direct-publish-failed', 'publish-cookie-invalid', 'author-blacklisted')", (owner_user_id,))
             stale_ids = [row["id"] for row in cursor.fetchall() if row["aggregate_key"] not in active_keys]
             if stale_ids:
                 cursor.executemany("UPDATE app_notifications SET status = 'resolved', source_active = 0, resolved_at = %s, updated_at = %s WHERE id = %s", [(now, now, item_id) for item_id in stale_ids])

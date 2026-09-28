@@ -128,8 +128,34 @@ def save_new_youtube_videos(videos, query, owner_user_id, group_id=None):
             seen_ids.add(video_id)
             normalized_videos.append(video)
 
+        allowed_videos = []
+        blacklisted_videos = []
+        blacklisted_video_items = []
+        blacklisted_names = get_blacklisted_author_names(
+            owner_user_id,
+            [video.get("channel") for video in normalized_videos],
+            cursor=cursor,
+        )
+        for video in normalized_videos:
+            if normalize_author_name(video.get("channel")) in blacklisted_names:
+                blacklisted_video_items.append(video)
+                blacklisted_videos.append({
+                    "id": video.get("id") or "",
+                    "title": video.get("title") or "",
+                    "authorName": video.get("channel") or "",
+                })
+            else:
+                allowed_videos.append(video)
+        normalized_videos = allowed_videos
+        if blacklisted_videos:
+            create_author_blacklist_notifications(owner_user_id, blacklisted_video_items)
+
         if not normalized_videos:
-            return {"items": [], "created": 0, "duplicate": 0, "requested": len(videos)}
+            return {
+                "items": [], "created": 0, "duplicate": 0, "publishedDuplicate": 0,
+                "blacklisted": len(blacklisted_videos), "blacklistedItems": blacklisted_videos,
+                "requested": len(videos),
+            }
 
         ids = [video.get("id") for video in normalized_videos]
         placeholders = ",".join("%s" for _ in ids)
@@ -179,6 +205,8 @@ def save_new_youtube_videos(videos, query, owner_user_id, group_id=None):
                 "created": 0,
                 "duplicate": len(normalized_videos),
                 "publishedDuplicate": published_duplicate_count,
+                "blacklisted": len(blacklisted_videos),
+                "blacklistedItems": blacklisted_videos,
                 "requested": len(videos),
             }
 
@@ -195,6 +223,8 @@ def save_new_youtube_videos(videos, query, owner_user_id, group_id=None):
             "created": len(new_videos),
             "duplicate": len(normalized_videos) - len(new_videos),
             "publishedDuplicate": published_duplicate_count,
+            "blacklisted": len(blacklisted_videos),
+            "blacklistedItems": blacklisted_videos,
             "requested": len(videos),
         }
         _queue_source_title_translations(owner_user_id, result["items"], _TITLE_TRANSLATION_PAGE_LIMIT)
@@ -206,6 +236,8 @@ def _save_one_youtube_video_with_cursor(cursor, video, query, owner_user_id, job
     url = str(video.get("url") or "").strip()
     if not video_id or not url:
         return {"decision": "skipped", "item": None}
+    if check_video_author_blacklist(owner_user_id, video, cursor=cursor)["blacklisted"]:
+        return {"decision": "blacklisted", "item": None, "authorName": video.get("channel") or ""}
     target_group = _resolve_youtube_group(cursor, owner_user_id, group_id)
 
     if job_created_at:

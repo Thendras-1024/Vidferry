@@ -1347,6 +1347,7 @@ const searchProgress = reactive({
   created: 0,
   duplicate: 0,
   skipped: 0,
+  blacklisted: 0,
   failed: 0,
   status: '',
   message: ''
@@ -1358,6 +1359,7 @@ const batchImportProgress = reactive({
   found: 0,
   created: 0,
   duplicate: 0,
+  blacklisted: 0,
   failed: 0,
   status: '',
   message: '',
@@ -1435,6 +1437,7 @@ const batchImportDecisionText = (decision) => ({
   running: '处理中',
   created: '成功',
   duplicate: '重复',
+  blacklisted: '黑名单拦截',
   failed: '失败'
 }[decision] || decision || '未知')
 
@@ -1443,6 +1446,7 @@ const batchImportDecisionType = (decision) => ({
   running: 'warning',
   created: 'success',
   duplicate: 'info',
+  blacklisted: 'warning',
   failed: 'danger'
 }[decision] || 'info')
 
@@ -1457,6 +1461,7 @@ const batchImportSummary = computed(() => {
     `成功 ${batchImportProgress.created}`,
     `重复 ${batchImportProgress.duplicate}`
   ]
+  if (batchImportProgress.blacklisted > 0) parts.push(`黑名单拦截 ${batchImportProgress.blacklisted}`)
   if (batchImportProgress.failed > 0) parts.push(`失败 ${batchImportProgress.failed}`)
   return parts.join(' · ')
 })
@@ -1483,6 +1488,7 @@ const finishBatchImportPolling = async (job) => {
   }
   const warnings = []
   if (Number(job.duplicate || 0) > 0) warnings.push(`重复 ${job.duplicate} 条`)
+  if (Number(job.blacklisted || 0) > 0) warnings.push(`黑名单拦截 ${job.blacklisted} 条`)
   if (Number(job.failed || 0) > 0) warnings.push(`失败 ${job.failed} 条`)
   if (warnings.length > 0) {
     ElMessage.warning(`批量导入完成，成功 ${job.created || 0} 条，${warnings.join('，')}`)
@@ -1501,6 +1507,7 @@ const applyBatchImportProgress = (job = {}) => {
   batchImportProgress.found = Number(job.found || 0)
   batchImportProgress.created = Number(job.created || 0)
   batchImportProgress.duplicate = Number(job.duplicate || 0)
+  batchImportProgress.blacklisted = Number(job.blacklisted || 0)
   batchImportProgress.failed = Number(job.failed || 0)
   batchImportProgress.status = String(job.status || '')
   batchImportProgress.message = job.message || '正在批量导入链接'
@@ -1554,6 +1561,7 @@ const submitBatchImport = async () => {
   batchImportProgress.found = 0
   batchImportProgress.created = 0
   batchImportProgress.duplicate = 0
+  batchImportProgress.blacklisted = 0
   batchImportProgress.failed = 0
   batchImportProgress.status = 'queued'
   batchImportProgress.message = '正在提交批量导入任务'
@@ -1745,7 +1753,19 @@ const loadPublishAccountGroups = async () => {
 }
 
 const applyPublishAccountGroup = (groupId) => {
-  if (!groupId) return
+  if (!groupId) {
+    workflowForm.publishToDouyin = false
+    workflowForm.account = ''
+    workflowForm.publishToBilibili = false
+    workflowForm.bilibiliAccount = ''
+    workflowForm.publishToXiaohongshu = false
+    workflowForm.xiaohongshuAccount = ''
+    workflowForm.publishToKuaishou = false
+    workflowForm.kuaishouAccount = ''
+    workflowForm.publishToTencent = false
+    workflowForm.tencentAccount = ''
+    return
+  }
   const group = publishAccountGroups.value.find(item => Number(item.id) === Number(groupId))
   if (!group?.complete) {
     workflowForm.publishAccountGroupId = null
@@ -2818,6 +2838,7 @@ const searchProgressSummary = computed(() => {
     `重复 ${searchProgress.duplicate}`
   ]
   if (searchProgress.skipped > 0) parts.push(`跳过 ${searchProgress.skipped}`)
+  if (searchProgress.blacklisted > 0) parts.push(`黑名单拦截 ${searchProgress.blacklisted}`)
   if (searchProgress.failed > 0) parts.push(`失败 ${searchProgress.failed}`)
   return parts.join(' · ')
 })
@@ -2835,6 +2856,7 @@ const applySearchJobProgress = (job = {}) => {
   searchProgress.created = Number(job.created || 0)
   searchProgress.duplicate = Number(job.duplicate || 0)
   searchProgress.skipped = Number(job.skipped || 0)
+  searchProgress.blacklisted = Number(job.blacklisted || 0)
   searchProgress.failed = Number(job.failed || 0)
   searchProgress.status = String(job.status || '')
   searchProgress.message = job.message || '正在查询候选视频'
@@ -2867,6 +2889,7 @@ const finishSearchJobPolling = (job) => {
   }
   const warnings = []
   if (Number(job.skipped || 0) > 0) warnings.push(`跳过 ${job.skipped} 条`)
+  if (Number(job.blacklisted || 0) > 0) warnings.push(`黑名单拦截 ${job.blacklisted} 条`)
   if (Number(job.failed || 0) > 0) warnings.push(`失败 ${job.failed} 条`)
   if (warnings.length > 0) {
     ElMessage.warning(`查询完成，新增 ${job.created || 0} 条，${warnings.join('，')}`)
@@ -2929,6 +2952,7 @@ const handleSearch = async () => {
   searchProgress.created = 0
   searchProgress.duplicate = 0
   searchProgress.skipped = 0
+  searchProgress.blacklisted = 0
   searchProgress.failed = 0
   searchProgress.status = 'queued'
   searchProgress.message = '正在提交查询任务'
@@ -3037,6 +3061,13 @@ const showImportResultMessage = (result = {}, title = '处理完成') => {
   const created = Number(result.created ?? result.total ?? 0)
   const duplicate = Number(result.duplicate || 0)
   const publishedDuplicate = Number(result.publishedDuplicate || 0)
+  const blacklisted = Number(result.blacklisted || 0)
+
+  if (blacklisted > 0) {
+    const author = result.blacklistedItems?.[0]?.authorName
+    ElMessage.warning(`${author ? `原作者「${author}」` : `${blacklisted} 条视频的原作者`}在你的黑名单中，视频未导入线索库`)
+    return
+  }
 
   if (publishedDuplicate > 0) {
     ElMessage.warning(`${title}，${publishedDuplicate} 条已发布链接已跳过，实际导入 ${created} 条视频`)
@@ -3325,6 +3356,24 @@ const pendingWorkflowPublishPlatforms = (row) => {
 }
 
 const validateWorkflowPublishAccounts = async (row) => {
+  const selectedPlatforms = workflowPublishPlatforms.filter(item => Boolean(workflowForm[item.enabledKey]))
+  if (selectedPlatforms.length === 0) {
+    try {
+      await ElMessageBox.confirm(
+        '请先选择至少一个发布平台；也可以前往账号连接中心设置账号组，一键勾选多个平台账号后再发布。',
+        '请选择发布平台',
+        {
+          confirmButtonText: '去账号连接中心',
+          cancelButtonText: '取消',
+          type: 'warning'
+        }
+      )
+      router.push('/account-management')
+    } catch (error) {
+      // 用户取消提示
+    }
+    return false
+  }
   const enabledPlatforms = pendingWorkflowPublishPlatforms(row)
 
   if (enabledPlatforms.length === 0) {
@@ -3456,20 +3505,20 @@ const downloadVideo = async (row) => {
 }
 
 const deleteVideo = async (row) => {
-  const blockReason = deleteBlockReason(row)
-  if (blockReason) {
-    ElMessage.warning(blockReason)
+  if (activeJobForVideo(row)) {
+    ElMessage.warning('该视频存在运行中任务，请等待任务结束后再删除线索。')
     return
   }
 
   try {
     await ElMessageBox.confirm(
-      `确定删除视频线索「${row.title || row.url}」吗？只有下载视频和处理后视频都不存在时才能删除线索；如果仍有关联视频，系统会阻止删除并提示原因。`,
+      `<p>确定删除视频线索「${escapeHtml(row.title || row.url)}」吗？</p><p><strong>此操作将同时删除该线索关联的 ASR 音频、字幕文件、原视频和处理后视频。</strong></p><p><strong>删除后无法找回，请确认后继续。</strong></p>`,
       '删除视频线索',
       {
-        confirmButtonText: '删除',
+        confirmButtonText: '仍然删除',
         cancelButtonText: '取消',
-        type: 'warning'
+        type: 'warning',
+        dangerouslyUseHTMLString: true
       }
     )
   } catch (error) {

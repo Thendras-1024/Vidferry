@@ -32,6 +32,7 @@ def _make_memory_db():
                     "created_count": 0,
                     "duplicate_count": 0,
                     "failed_count": 0,
+                    "blacklisted_count": 0,
                     "status": "queued",
                     "message": message,
                     "source": source,
@@ -48,10 +49,11 @@ def _make_memory_db():
                     job_id, ordinal, url, created_at = params
                     video_id = ""
                     title = ""
+                    author_name = ""
                     decision = "queued"
                     error = ""
                 else:
-                    job_id, ordinal, url, video_id, title, decision, error, created_at = params
+                    job_id, ordinal, url, video_id, title, author_name, decision, error, created_at = params
                 state["items"][(job_id, int(ordinal))] = {
                     "id": len(state["items"]) + 1,
                     "job_id": job_id,
@@ -59,6 +61,7 @@ def _make_memory_db():
                     "url": url,
                     "video_id": video_id,
                     "title": title,
+                    "author_name": author_name,
                     "decision": decision,
                     "error": error,
                     "created_at": created_at,
@@ -99,7 +102,7 @@ def _make_memory_db():
                 return self
 
             if normalized.startswith("update youtube_url_import_job_items"):
-                url, video_id, title, decision, error, job_id, ordinal = params
+                url, video_id, title, author_name, decision, error, job_id, ordinal = params
                 item = state["items"].get((job_id, int(ordinal)))
                 if item:
                     item.update(
@@ -107,6 +110,7 @@ def _make_memory_db():
                             "url": url,
                             "video_id": video_id,
                             "title": title,
+                            "author_name": author_name,
                             "decision": decision,
                             "error": error,
                         }
@@ -123,13 +127,14 @@ def _make_memory_db():
                 return self
 
             if normalized.startswith("update youtube_url_import_jobs") and "set found = found + 1" in normalized:
-                created_delta, duplicate_delta, failed_delta, message, updated_at, job_id = params
+                created_delta, duplicate_delta, failed_delta, blacklisted_delta, message, updated_at, job_id = params
                 job = state["jobs"].get(job_id)
                 if job:
                     job["found"] += 1
                     job["created_count"] += int(created_delta)
                     job["duplicate_count"] += int(duplicate_delta)
                     job["failed_count"] += int(failed_delta)
+                    job["blacklisted_count"] += int(blacklisted_delta)
                     job["message"] = message
                     job["updated_at"] = updated_at
                     self.rowcount = 1

@@ -506,12 +506,21 @@ def confirm_viral_action_proposal(proposal_id, owner_user_id=None):
     )
     jobs = []
     imported_count = 0
+    blacklisted_count = 0
+    importable_video_ids = set()
     try:
         if action in {"import", "import_download", "import_download_process"}:
             for row in rows:
-                _viral_start_import(row, owner)
-                imported_count += 1
+                saved = _viral_start_import(row, owner)
+                if saved.get("decision") == "blacklisted":
+                    blacklisted_count += 1
+                    continue
+                importable_video_ids.add(row["video_id"])
+                if saved.get("decision") == "created":
+                    imported_count += 1
         for row in rows:
+            if action in {"import_download", "import_download_process"} and row["video_id"] not in importable_video_ids:
+                continue
             if action in {"download", "import_download"}:
                 job = create_youtube_workflow_job({"ownerUserId": owner, "videoId": row["video_id"], "url": row["source_url"], "title": row["title"], "channel": row["channel"], "operation": "agent_download_only"})
                 _submit_workflow_job("download", run_youtube_download_job, job, "看板下载任务提交失败")
@@ -537,7 +546,7 @@ def confirm_viral_action_proposal(proposal_id, owner_user_id=None):
             owner, proposal_id, action, len(rows), len(jobs), round((_time.monotonic() - started_at) * 1000), type(exc).__name__,
         )
         raise
-    result = {"id": proposal_id, "action": action, "itemIds": ids, "jobIds": jobs, "count": len(rows), "status": "confirmed"}
+    result = {"id": proposal_id, "action": action, "itemIds": ids, "jobIds": jobs, "count": len(rows), "blacklistedCount": blacklisted_count, "status": "confirmed"}
     with _db_connect() as conn:
         conn.execute(
             "UPDATE viral_import_proposals SET status = 'confirmed', result = %s, updated_at = %s WHERE id = %s AND owner_user_id = %s",
@@ -545,8 +554,8 @@ def confirm_viral_action_proposal(proposal_id, owner_user_id=None):
         )
         conn.commit()
     backend_logger.info(
-        "viral action completed : owner_user_id = %s | proposal_id = %s | action = %s | item_count = %s | submitted_count = %s | status = confirmed | duration_ms = %s | fallback = false",
-        owner, proposal_id, action, len(rows), len(jobs), round((_time.monotonic() - started_at) * 1000),
+        "viral action completed : owner_user_id = %s | proposal_id = %s | action = %s | item_count = %s | submitted_count = %s | blacklisted_count = %s | status = confirmed | duration_ms = %s | fallback = false",
+        owner, proposal_id, action, len(rows), len(jobs), blacklisted_count, round((_time.monotonic() - started_at) * 1000),
     )
     return result
 

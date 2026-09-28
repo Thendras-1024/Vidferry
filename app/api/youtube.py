@@ -65,10 +65,11 @@ def youtube_search():
         duration_filtered = len(videos) - len(accepted_videos)
         save_result = save_new_youtube_videos(accepted_videos, query, _current_account_owner_id(), group_id)
         backend_logger.info(
-            "YouTube search completed : source = %s | created = %s | duplicate = %s | groupId = %s | durationRange = %s-%s",
+            "YouTube search completed : source = %s | created = %s | duplicate = %s | blacklisted = %s | group_id = %s | duration_range = %s-%s",
             source,
             save_result["created"],
             save_result["duplicate"],
+            save_result.get("blacklisted", 0),
             group_id or "default",
             duration_min_seconds if duration_min_seconds is not None else "",
             duration_max_seconds if duration_max_seconds is not None else "",
@@ -84,6 +85,8 @@ def youtube_search():
                 "created": save_result["created"],
                 "duplicate": save_result["duplicate"],
                 "publishedDuplicate": save_result.get("publishedDuplicate", 0),
+                "blacklisted": save_result.get("blacklisted", 0),
+                "blacklistedItems": save_result.get("blacklistedItems", []),
                 "requested": limit,
                 "durationFiltered": duration_filtered,
                 "items": save_result["items"],
@@ -242,11 +245,12 @@ def import_youtube_video():
         video = _import_youtube_video_by_url(url, quick_metadata=True)
         save_result = save_new_youtube_videos([video], "manual-url", _current_account_owner_id(), payload.get("groupId"))
         backend_logger.info(
-            "YouTube import completed : videoId = %s | groupId = %s | created = %s | duplicate = %s",
+            "YouTube import completed : video_id = %s | group_id = %s | created = %s | duplicate = %s | blacklisted = %s",
             video_id,
             payload.get("groupId") or "default",
             save_result["created"],
             save_result["duplicate"],
+            save_result.get("blacklisted", 0),
         )
         return _json_response(data={
             "query": url,
@@ -256,6 +260,8 @@ def import_youtube_video():
             "created": save_result["created"],
             "duplicate": save_result["duplicate"],
             "publishedDuplicate": save_result.get("publishedDuplicate", 0),
+            "blacklisted": save_result.get("blacklisted", 0),
+            "blacklistedItems": save_result.get("blacklistedItems", []),
             "requested": save_result["requested"],
             "items": save_result["items"],
         })

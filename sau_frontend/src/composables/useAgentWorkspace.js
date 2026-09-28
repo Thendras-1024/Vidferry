@@ -17,6 +17,7 @@ const PAGE_TITLES = {
   '/account-management': '账号连接',
   '/agent-settings': 'Agent 设置',
   '/user-management': '用户与安全',
+  '/blacklist': '我的黑名单',
   '/material-management': '视频素材',
   '/publish-center': '发布中心',
   '/scheduled-publish-tasks': '自动化任务',
@@ -895,7 +896,7 @@ export function useAgentWorkspace({ route, router }) {
       const data = response?.data || {}
       message.imported = true
       proposal.status = 'confirmed'
-      message.importResult = `已导入 ${data.createdCount || 0} 个线索，重复 ${data.duplicateCount || 0} 个。`
+      message.importResult = `已导入 ${data.createdCount || 0} 个线索，重复 ${data.duplicateCount || 0} 个${data.failedCount ? `，拦截或失败 ${data.failedCount} 个` : ''}。`
       completeAgentTaskPlan(message, message.importResult)
       message.agentTasks = [...(data.downloadJobs || []), ...(data.workflowJobs || [])].map(mapAgentWorkflowTask)
       syncAgentWorkflowRun(message, data.workflowRun || null)

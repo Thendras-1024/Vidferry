@@ -43,7 +43,17 @@ const search = async () => {
 const selectionChange = rows => { selectedIds.value = rows.map(row => row.id) }
 const analyze = async () => { await viralAnalysisApi.analyze(selectedIds.value, 'deep'); ElMessage.success('深度分析任务已提交'); await loadBatches() }
 const action = async command => { const result = await viralAnalysisApi.action(command, selectedIds.value); proposal.value = result.data?.data; ElMessage.success('提案已生成，请确认后执行') }
-const confirmProposal = async () => { if (!proposal.value) return; await viralAnalysisApi.confirmProposal(proposal.value.id); proposal.value = null; ElMessage.success('提案已确认，既有工作流已提交'); await loadBatches() }
+const confirmProposal = async () => {
+  if (!proposal.value) return
+  const result = (await viralAnalysisApi.confirmProposal(proposal.value.id)).data || {}
+  proposal.value = null
+  if (Number(result.blacklistedCount || 0) > 0) {
+    ElMessage.warning(`${result.blacklistedCount} 条视频的原作者在你的黑名单中，视频未导入且未创建后续任务`)
+  } else {
+    ElMessage.success('提案已确认，既有工作流已提交')
+  }
+  await loadBatches()
+}
 const setState = async (row, state) => { await viralAnalysisApi.state([row.id], state); row.keepStatus = state; ElMessage.success(state === 'kept' ? '已保留' : '已忽略') }
 onMounted(loadBatches)
 </script>

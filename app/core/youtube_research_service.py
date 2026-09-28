@@ -75,6 +75,7 @@ def _row_to_youtube_url_import_job(row):
         "created": int(item.get("created_count") or 0),
         "duplicate": int(item.get("duplicate_count") or 0),
         "failed": int(item.get("failed_count") or 0),
+        "blacklisted": int(item.get("blacklisted_count") or 0),
         "status": item.get("status") or "queued",
         "message": item.get("message") or "",
         "source": item.get("source") or "",
@@ -94,6 +95,7 @@ def _row_to_youtube_url_import_job_item(row):
         "url": item.get("url") or "",
         "videoId": item.get("video_id") or "",
         "title": item.get("title") or "",
+        "authorName": item.get("author_name") or "",
         "decision": item.get("decision") or "failed",
         "error": item.get("error") or "",
         "createdAt": item.get("created_at") or "",
@@ -303,7 +305,7 @@ def _update_youtube_url_import_job(job_id, **changes):
         )
 
 
-def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video_id="", title=""):
+def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video_id="", title="", author_name=""):
     timestamp = datetime.datetime.now().isoformat(timespec="microseconds")
     with _db_connect() as conn:
         cursor = conn.cursor()
@@ -313,6 +315,7 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
             SET url = %s,
                 video_id = %s,
                 title = %s,
+                author_name = %s,
                 decision = %s,
                 error = %s
             WHERE job_id = %s AND ordinal = %s
@@ -321,6 +324,7 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
                 url,
                 video_id,
                 title[:500],
+                str(author_name or "")[:200],
                 decision,
                 str(error or "")[:1000],
                 job["jobId"],
@@ -331,9 +335,9 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
             cursor.execute(
                 """
                 INSERT INTO youtube_url_import_job_items (
-                    job_id, ordinal, url, video_id, title, decision, error, created_at
+                    job_id, ordinal, url, video_id, title, author_name, decision, error, created_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     job["jobId"],
@@ -341,6 +345,7 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
                     url,
                     video_id,
                     title[:500],
+                    str(author_name or "")[:200],
                     decision,
                     str(error or "")[:1000],
                     timestamp,
@@ -353,6 +358,7 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
                 created_count = created_count + %s,
                 duplicate_count = duplicate_count + %s,
                 failed_count = failed_count + %s,
+                blacklisted_count = blacklisted_count + %s,
                 message = %s,
                 updated_at = %s
             WHERE id = %s AND status = 'running'
@@ -361,6 +367,7 @@ def _record_youtube_url_import_item(job, ordinal, url, decision, error="", video
                 1 if decision == "created" else 0,
                 1 if decision == "duplicate" else 0,
                 1 if decision == "failed" else 0,
+                1 if decision == "blacklisted" else 0,
                 f"已处理 {ordinal} / {job['requested']}",
                 timestamp,
                 job["jobId"],
@@ -385,6 +392,8 @@ def _process_youtube_url_import_item(job, ordinal, url):
             "decision": decision,
             "videoId": item.get("id") or video.get("id") or "",
             "title": item.get("title") or video.get("title") or "",
+            "authorName": result.get("authorName") or video.get("channel") or "",
+            "error": "原作者在当前用户黑名单中" if decision == "blacklisted" else "",
         }
     except DATABASE_INTEGRITY_ERRORS:
         return {"ordinal": ordinal, "url": normalized_url, "decision": "duplicate"}
@@ -438,6 +447,7 @@ def run_youtube_url_import_job(job_id):
                     result.get("error") or "",
                     result.get("videoId") or "",
                     result.get("title") or "",
+                    result.get("authorName") or "",
                 )
                 backend_logger.info(
                     "YouTube batch import item completed : job_id = %s | ordinal = %s | decision = %s | video_id = %s",
@@ -456,11 +466,12 @@ def run_youtube_url_import_job(job_id):
         )
         current = get_youtube_url_import_job(job_id)
         backend_logger.info(
-            "YouTube batch import completed : job_id = %s | requested = %s | created = %s | duplicate = %s | failed = %s",
+            "YouTube batch import completed : job_id = %s | requested = %s | created = %s | duplicate = %s | blacklisted = %s | failed = %s",
             job_id,
             current.get("requested") or 0,
             current.get("created") or 0,
             current.get("duplicate") or 0,
+            current.get("blacklisted") or 0,
             current.get("failed") or 0,
         )
         return current

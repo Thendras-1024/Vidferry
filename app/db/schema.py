@@ -14,7 +14,7 @@ from app.db.base import _db_connect
 # __file__ 推导目录；它会指向兼容入口而非当前模块文件。
 _MIGRATION_DIR = Path(BASE_DIR) / "app" / "db" / "migrations" / "postgresql"
 _REQUIRED_TABLES = (
-    "app_settings", "app_notifications", "user_info", "file_records", "auth_users",
+    "app_settings", "app_notifications", "author_blacklist", "user_info", "file_records", "auth_users",
     "agent_sessions", "agent_session_bindings", "agent_session_locks", "agent_rules", "agent_memory_items", "agent_video_selections",
     "agent_messages", "agent_runs", "agent_evaluation_links", "youtube_video_groups", "youtube_videos",
     "youtube_search_jobs", "youtube_search_job_items", "youtube_url_import_jobs", "youtube_url_import_job_items", "youtube_workflow_jobs",

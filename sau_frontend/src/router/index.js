@@ -14,6 +14,7 @@ import Login from '../views/Login.vue'
 import ChangePassword from '../views/ChangePassword.vue'
 import Profile from '../views/Profile.vue'
 import UserManagement from '../views/UserManagement.vue'
+import AuthorBlacklist from '../views/AuthorBlacklist.vue'
 import ProcessingSettings from '../views/ProcessingSettings.vue'
 import ShortVideoStudio from '../views/ShortVideoStudio.vue'
 import ShortVideoBgmAdmin from '../views/ShortVideoBgmAdmin.vue'
@@ -93,6 +94,11 @@ const routes = [
     name: 'ShortVideoBgmAdmin',
     component: ShortVideoBgmAdmin,
     meta: { requiresAdmin: true }
+  },
+  {
+    path: '/blacklist',
+    name: 'AuthorBlacklist',
+    component: AuthorBlacklist
   },
   {
     path: '/viral-analysis',

@@ -1617,6 +1617,12 @@ def _agent_combined_import_result(request):
     for item in request.get("items") or []:
         try:
             saved = save_one_youtube_video(item, "Agent URL 导入", owner_id, group_id=group_id)
+            if saved.get("decision") == "blacklisted":
+                failed.append({
+                    "id": item.get("id") or "",
+                    "message": f"原作者 {item.get('channel') or '未知作者'} 在你的黑名单中，视频未导入。",
+                })
+                continue
             (created if saved.get("decision") == "created" else duplicate).append(saved.get("item") or item)
         except Exception as exc:
             _logging.exception("Agent 合并导入失败 : video_id = %s | error_type = unexpected", item.get("id") or "-")
@@ -2164,6 +2170,12 @@ def confirm_agent_import_proposal(proposal_id, session_id, selected_ids=None, ta
                 _agent_current_user_id(),
                 group_id=assignment_map.get(item.get("id"), proposal.get("groupId")),
             )
+            if saved.get("decision") == "blacklisted":
+                failed.append({
+                    "id": item.get("id") or "", "title": item.get("title") or "",
+                    "message": f"原作者 {item.get('channel') or '未知作者'} 在你的黑名单中，视频未导入。",
+                })
+                continue
             target = created if saved.get("decision") == "created" else duplicate
             saved_item = saved.get("item") or item
             target.append(saved_item)

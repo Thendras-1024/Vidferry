@@ -447,6 +447,7 @@ def _row_to_youtube_search_job(row):
         "duplicate": int(item.get("duplicate_count") or 0),
         "skipped": int(item.get("skipped_count") or 0),
         "failed": int(item.get("failed_count") or 0),
+        "blacklisted": int(item.get("blacklisted_count") or 0),
         "durationFiltered": int(item.get("duration_filtered_count") or 0),
         "groupId": item.get("group_id"),
         "groupName": item.get("group_name_snapshot") or "",
@@ -590,14 +591,15 @@ def _record_youtube_search_item(cursor, job, ordinal, video, decision, error="",
 
     cursor.execute('''
     INSERT INTO youtube_search_job_items (
-        job_id, ordinal, video_id, title, decision, error
+        job_id, ordinal, video_id, title, author_name, decision, error
     )
-    VALUES (%s, %s, %s, %s, %s, %s)
+    VALUES (%s, %s, %s, %s, %s, %s, %s)
     ''', (
         job["jobId"],
         ordinal,
         video_id,
         str(video.get("title") or "")[:500],
+        str(video.get("channel") or "")[:200],
         decision,
         str(error or "")[:1000],
     ))
@@ -606,6 +608,7 @@ def _record_youtube_search_item(cursor, job, ordinal, video, decision, error="",
         "duplicate": "duplicate_count",
         "skipped": "skipped_count",
         "failed": "failed_count",
+        "blacklisted": "blacklisted_count",
     }[decision]
     found = int(job.get("found") or 0) + 1
     timestamp = _datetime.datetime.now().isoformat(timespec="microseconds")
@@ -653,7 +656,10 @@ def _process_youtube_search_candidate(job_id, ordinal, video):
             job["createdAt"],
             job["groupId"],
         )
-        _record_youtube_search_item(cursor, job, ordinal, video, result["decision"])
+        _record_youtube_search_item(
+            cursor, job, ordinal, video, result["decision"],
+            "原作者在当前用户黑名单中" if result["decision"] == "blacklisted" else "",
+        )
         if result["decision"] == "created":
             created_item = result.get("item")
         decision = result["decision"]
@@ -757,7 +763,7 @@ def run_youtube_search_job(job_id):
         message = f"查询完成，实际检索 {current['found']} 条"
         _finish_youtube_search_job(job_id, "success", message)
         backend_logger.info(
-            "YouTube search completed : jobId = %s | groupId = %s | durationRange = %s-%s | source = %s | found = %s | created = %s | duplicate = %s | skipped = %s | failed = %s",
+            "YouTube search completed : job_id = %s | group_id = %s | duration_range = %s-%s | source = %s | found = %s | created = %s | duplicate = %s | skipped = %s | blacklisted = %s | failed = %s",
             job_id,
             current.get("groupId") or "",
             current.get("durationMinSeconds") if current.get("durationMinSeconds") is not None else "",
@@ -767,6 +773,7 @@ def run_youtube_search_job(job_id):
             current["created"],
             current["duplicate"],
             current["skipped"],
+            current["blacklisted"],
             current["failed"],
         )
     except Exception as exc:
