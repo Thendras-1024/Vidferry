@@ -559,12 +559,21 @@
                   <el-tag size="small" effect="plain">{{ processVersionLabel(material.processVersion) }}</el-tag>
                   <el-tag
                     v-for="platformType in publishedPlatformTypesForVideo(material.source_video_id || material.metadata?.videoId)"
-                    :key="platformType"
+                    :key="`published-${platformType}`"
                     size="small"
                     type="danger"
                     effect="plain"
                   >
                     已发{{ platformNameByKey[platformType] }}
+                  </el-tag>
+                  <el-tag
+                    v-for="platformType in scheduledPlatformTypesForVideo(material.source_video_id || material.metadata?.videoId)"
+                    :key="`scheduled-${platformType}`"
+                    size="small"
+                    type="warning"
+                    effect="plain"
+                  >
+                    已排期{{ platformNameByKey[platformType] }}
                   </el-tag>
                   <span>{{ material.duration || '-' }}</span>
                   <span>{{ material.filesize }} MB</span>
@@ -599,7 +608,8 @@
           <div class="account-platform-heading">
             <div>
               <strong>{{ platform.name }}</strong>
-              <span v-if="isPlatformDisabledForCurrentTab(platform.key)">该视频已发布到{{ platform.name }}</span>
+              <span v-if="isPlatformPublishedForTab(currentTab, platform.key)">该视频已发布到{{ platform.name }}</span>
+              <span v-else-if="isPlatformScheduledForTab(currentTab, platform.key)">该视频已在{{ platform.name }}创建定时任务</span>
               <span v-else>每个平台只能选择一个账号</span>
             </div>
             <el-button v-if="tempPlatformAccounts[platform.key]" size="small" text type="danger" @click="tempPlatformAccounts[platform.key] = ''">清除</el-button>
@@ -703,6 +713,8 @@ let materialLibrarySearchTimer = null
 const publishedLoading = ref(false)
 const publishedVideos = ref([])
 const archivedPublishedRecords = ref([])
+const publishedPlatformTypesByVideoId = ref({})
+const scheduledPlatformTypesByVideoId = ref({})
 const publishedRecordScope = ref('active')
 const retryablePublishTasks = ref([])
 const reviewablePublishTasks = ref([])
@@ -1153,10 +1165,76 @@ const ensureSourceContentRiskConfirmation = async (tab) => {
   }
 }
 
-const publishedPlatformTypesForVideo = (videoId) => {
-  if (!videoId) return []
-  const video = publishedVideos.value.find(item => item.id === videoId)
-  return video?.publishedPlatformTypes || []
+const videoStateKey = (videoId) => String(videoId || '')
+
+const platformTypesFromMap = (map, videoId) => {
+  const key = videoStateKey(videoId)
+  return key ? (map.value[key] || []) : []
+}
+
+const publishedPlatformTypesForVideo = (videoId) => platformTypesFromMap(publishedPlatformTypesByVideoId, videoId)
+
+const scheduledPlatformTypesForVideo = (videoId) => platformTypesFromMap(scheduledPlatformTypesByVideoId, videoId)
+
+const platformStateForVideo = (videoId, platformType) => {
+  const type = Number(platformType)
+  if (scheduledPlatformTypesForVideo(videoId).includes(type)) return 'scheduled'
+  if (publishedPlatformTypesForVideo(videoId).includes(type)) return 'published'
+  return ''
+}
+
+const blockedPlatformTypesForVideo = (videoId) => Array.from(new Set([
+  ...publishedPlatformTypesForVideo(videoId),
+  ...scheduledPlatformTypesForVideo(videoId)
+]))
+
+const applyPublishCenterPlatformState = (publishedRecords = [], scheduledTasks = []) => {
+  const published = {}
+  const scheduled = {}
+  publishedRecords.forEach(record => {
+    if (!['confirmed', 'reused'].includes(String(record.status || 'confirmed'))) return
+    const videoId = videoStateKey(record.videoId)
+    const platformType = Number(record.platformType || 0)
+    if (!videoId || !platformType) return
+    published[videoId] = Array.from(new Set([...(published[videoId] || []), platformType]))
+  })
+  const activeTaskStatuses = new Set(['scheduled', 'queued', 'running', 'waiting_existing'])
+  const activeTargetStatuses = new Set(['queued', 'running', 'waiting_existing'])
+  scheduledTasks.forEach(task => {
+    if (!activeTaskStatuses.has(String(task.status || ''))) return
+    const videoId = videoStateKey(task.videoId)
+    if (!videoId) return
+    ;(task.targets || []).forEach(target => {
+      if (!activeTargetStatuses.has(String(target.status || ''))) return
+      const platformType = Number(target.platformType || 0)
+      if (!platformType) return
+      scheduled[videoId] = Array.from(new Set([...(scheduled[videoId] || []), platformType]))
+    })
+  })
+  publishedPlatformTypesByVideoId.value = published
+  scheduledPlatformTypesByVideoId.value = scheduled
+}
+
+const loadAllScheduledPublishTasks = async () => {
+  try {
+    const items = []
+    let page = 1
+    const pageSize = 100
+    let total = 0
+    do {
+      const response = await materialApi.getScheduledPublishTasks({ page, pageSize, status: 'active' })
+      const payload = response?.data || {}
+      const pageItems = payload.items || []
+      items.push(...pageItems)
+      total = Number(payload.total || items.length)
+      if (pageItems.length === 0 || page >= 1000) break
+      page += 1
+    } while (items.length < total)
+    return items
+  } catch (error) {
+    console.warn('读取发布中心定时任务状态失败:', error)
+    return []
+  }
 }
 
 const loadPublishableMaterials = async ({ force = false } = {}) => {
@@ -1165,7 +1243,8 @@ const loadPublishableMaterials = async ({ force = false } = {}) => {
     page: materialLibraryPagination.page,
     pageSize: materialLibraryPagination.pageSize,
     keyword: materialLibraryKeyword.value.trim(),
-    groupId: materialLibraryGroupId.value || undefined
+    groupId: materialLibraryGroupId.value || undefined,
+    sort: 'publishStatus'
   }
   const cacheKey = `publish:center:materials:${JSON.stringify(params)}`
   if (!force) {
@@ -1228,11 +1307,19 @@ watch(
 )
 
 const isPlatformPublishedForTab = (tab, platformType) => {
-  return publishedPlatformTypesForVideo(selectedVideoId(tab)).includes(Number(platformType))
+  return Boolean(tab) && publishedPlatformTypesForVideo(selectedVideoId(tab)).includes(Number(platformType))
+}
+
+const isPlatformScheduledForTab = (tab, platformType) => {
+  return Boolean(tab) && scheduledPlatformTypesForVideo(selectedVideoId(tab)).includes(Number(platformType))
+}
+
+const isPlatformBlockedForTab = (tab, platformType) => {
+  return Boolean(tab) && blockedPlatformTypesForVideo(selectedVideoId(tab)).includes(Number(platformType))
 }
 
 const isPlatformDisabledForCurrentTab = (platformType) => {
-  return currentTab.value ? isPlatformPublishedForTab(currentTab.value, platformType) : false
+  return currentTab.value ? isPlatformBlockedForTab(currentTab.value, platformType) : false
 }
 
 const publishTargets = (tab) => {
@@ -1498,8 +1585,11 @@ const openAccountDialog = (tab) => {
 const confirmAccountSelection = () => {
   if (currentTab.value) {
     const normalized = normalizePlatformAccounts(tempPlatformAccounts.value)
+    const blockedPlatformNames = []
     Object.keys(normalized).forEach(platformType => {
-      if (isPlatformPublishedForTab(currentTab.value, platformType)) {
+      if (isPlatformBlockedForTab(currentTab.value, platformType)) {
+        const platform = platforms.find(item => String(item.key) === String(platformType))
+        if (platform) blockedPlatformNames.push(platform.name)
         delete normalized[platformType]
         return
       }
@@ -1517,6 +1607,9 @@ const confirmAccountSelection = () => {
       status: 'pending',
       message: '等待发布'
     }))
+    if (blockedPlatformNames.length > 0) {
+      ElMessage.warning(`已移除不可重复发布的平台：${blockedPlatformNames.join('、')}`)
+    }
   }
   accountDialogVisible.value = false
   currentTab.value = null
@@ -1672,13 +1765,19 @@ const loadPublishedVideos = async () => {
   publishedLoading.value = true
   try {
     if (publishedRecordScope.value === 'archived') {
-      const response = await materialApi.getPublishedMaterials({ limit: 200, recordScope: 'archived' })
+      const [response, activeResponse, scheduledTasks] = await Promise.all([
+        materialApi.getPublishedMaterials({ limit: 200, recordScope: 'archived' }),
+        materialApi.getPublishedMaterials({ limit: 200, recordScope: 'active' }),
+        loadAllScheduledPublishTasks()
+      ])
       archivedPublishedRecords.value = response?.data || []
+      applyPublishCenterPlatformState(activeResponse?.data || [], scheduledTasks)
       return
     }
-    const [videoResponse, publishedResponse] = await Promise.all([
+    const [videoResponse, publishedResponse, scheduledTasks] = await Promise.all([
       youtubeApi.list({ page: 1, pageSize: 100, status: 'published', sort: 'publishedFirst' }),
-      materialApi.getPublishedMaterials({ limit: 200, recordScope: 'active' })
+      materialApi.getPublishedMaterials({ limit: 200, recordScope: 'active' }),
+      loadAllScheduledPublishTasks()
     ])
     const sourceItems = videoResponse?.data?.items || []
     const sourceVideoIds = sourceItems.map(item => item.id).filter(Boolean)
@@ -1694,6 +1793,7 @@ const loadPublishedVideos = async () => {
       appStore.setMaterials(materialResponse.data?.items || [])
     }
     const publishedRecords = publishedResponse?.data || []
+    applyPublishCenterPlatformState(publishedRecords, scheduledTasks)
     const publishedByVideoId = new Map()
     publishedRecords.forEach(record => {
       if (!record.videoId) return
@@ -2104,11 +2204,15 @@ const confirmPublish = async (tab) => {
     tab.publishing = false
     throw new Error('请选择计划发布时间')
   }
-  const duplicatedTarget = targets.find(target => isPlatformPublishedForTab(tab, target.platformType))
+  const duplicatedTarget = targets.find(target => isPlatformBlockedForTab(tab, target.platformType))
   if (duplicatedTarget) {
-    ElMessage.error(`该视频已发布到${duplicatedTarget.platformName}，不能重复发布`)
+    const duplicateState = platformStateForVideo(selectedVideoId(tab), duplicatedTarget.platformType)
+    const duplicateMessage = duplicateState === 'scheduled'
+      ? `该视频已在${duplicatedTarget.platformName}平台创建定时任务，不能重复发布`
+      : `该视频已发布到${duplicatedTarget.platformName}，不能重复发布`
+    ElMessage.error(duplicateMessage)
     tab.publishing = false
-    throw new Error(`该视频已发布到${duplicatedTarget.platformName}`)
+    throw new Error(duplicateMessage)
   }
   tab.publishTargetStatuses = targets.map((target, index) => ({
     platformType: target.platformType,

@@ -658,6 +658,29 @@ def _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id):
       )
     ''', (owner_user_id,))
     cursor.execute('''
+    UPDATE youtube_videos AS video
+    SET publish_status = 1,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE video.owner_user_id = %s
+      AND COALESCE(video.publish_status, 0) != 1
+      AND EXISTS (
+        SELECT 1
+        FROM published_youtube_materials AS record
+        WHERE record.video_id = video.video_id
+          AND record.owner_user_id = video.owner_user_id
+          AND record.deleted_at IS NULL
+          AND record.invalidated_at IS NULL
+          AND COALESCE(NULLIF(record.status, ''), 'confirmed') IN ('confirmed', 'reused')
+      )
+    ''', (owner_user_id,))
+    repaired_count = int(cursor.rowcount or 0)
+    if repaired_count:
+        backend_logger.info(
+            "youtube publish status reconciled : owner_user_id = %s | repaired_count = %s | status = confirmed",
+            owner_user_id,
+            repaired_count,
+        )
+    cursor.execute('''
     UPDATE youtube_videos
     SET translate_status = 0,
         publish_status = 0,
@@ -672,6 +695,15 @@ def _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id):
           AND file_records.source_video_id = youtube_videos.video_id
           AND file_records.owner_user_id = youtube_videos.owner_user_id
           AND file_records.status != 'purged'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM published_youtube_materials AS record
+        WHERE record.video_id = youtube_videos.video_id
+          AND record.owner_user_id = youtube_videos.owner_user_id
+          AND record.deleted_at IS NULL
+          AND record.invalidated_at IS NULL
+          AND COALESCE(NULLIF(record.status, ''), 'confirmed') IN ('confirmed', 'reused')
       )
     ''', (owner_user_id,))
 

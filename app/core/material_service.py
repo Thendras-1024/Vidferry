@@ -773,6 +773,45 @@ def _exclude_purged_materials(params):
     return str(value).strip().lower() in {"1", "true", "yes"}
 
 
+def _material_order_sql(params):
+    source_type = str((params or {}).get("sourceType") or (params or {}).get("source_type") or "").strip()
+    sort = str((params or {}).get("sort") or "").strip().lower()
+    if source_type != "youtube_processed" or sort != "publishstatus":
+        return "upload_time DESC, id DESC"
+    return """
+    CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM published_youtube_materials AS scheduled_record
+            INNER JOIN scheduled_publish_tasks AS scheduled_task
+                ON scheduled_task.id = scheduled_record.publish_task_id
+               AND scheduled_task.owner_user_id = scheduled_record.owner_user_id
+            INNER JOIN scheduled_publish_targets AS scheduled_target
+                ON scheduled_target.task_id = scheduled_task.id
+               AND scheduled_target.platform_type = scheduled_record.platform_type
+            WHERE scheduled_record.video_id = file_records.source_video_id
+              AND scheduled_record.owner_user_id = file_records.owner_user_id
+              AND scheduled_record.deleted_at IS NULL
+              AND scheduled_record.invalidated_at IS NULL
+              AND scheduled_task.status IN ('scheduled', 'queued', 'running', 'waiting_existing')
+              AND scheduled_target.status IN ('queued', 'running', 'waiting_existing')
+        ) THEN 1
+        WHEN EXISTS (
+            SELECT 1
+            FROM published_youtube_materials AS published_record
+            WHERE published_record.video_id = file_records.source_video_id
+              AND published_record.owner_user_id = file_records.owner_user_id
+              AND published_record.deleted_at IS NULL
+              AND published_record.invalidated_at IS NULL
+              AND COALESCE(NULLIF(published_record.status, ''), 'confirmed') IN ('confirmed', 'reused')
+        ) THEN 2
+        ELSE 0
+    END ASC,
+    upload_time DESC,
+    id DESC
+    """
+
+
 def _material_summary(cursor, owner_user_id, keyword="", exclude_purged=False):
     where = "WHERE owner_user_id = %s"
     values = [owner_user_id]
@@ -837,7 +876,7 @@ def list_material_records(params=None, owner_user_id=None):
         cursor.execute(f'''
         SELECT {_FILE_RECORD_COLUMNS} FROM file_records
         {where_sql}
-        ORDER BY upload_time DESC, id DESC
+        ORDER BY {_material_order_sql(params)}
         LIMIT %s OFFSET %s
         ''', values + [page_size, offset])
         rows = cursor.fetchall()

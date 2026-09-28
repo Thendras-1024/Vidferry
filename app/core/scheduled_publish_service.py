@@ -206,6 +206,8 @@ def list_scheduled_publish_tasks(params=None, owner_user_id=None):
         values.append(owner_user_id)
     if status == "failed":
         clauses.append("task.status IN ('partial', 'failed')")
+    elif status == "active":
+        clauses.append("task.status IN ('scheduled', 'queued', 'running', 'waiting_existing')")
     elif status != "all":
         clauses.append("task.status = %s")
         values.append(status)
