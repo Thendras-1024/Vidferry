@@ -879,16 +879,21 @@ def update_youtube_video_status(video_id, owner_user_id, download_status=None, p
         return _row_to_youtube_video(cursor.fetchone())
 
 
-def _cleanup_editing_v1_artifacts(video_record, *, cursor=None):
+def _cleanup_editing_v1_artifacts(video_record, *, cursor=None, delete_files=True):
     """删除 editing_v1 的 body/ASS 内部产物与片头渲染临时目录，文件清理失败只记日志不抛。
     字段清理由调用方按事务情况处理（事务内裸 UPDATE，事务外 update_youtube_video_artifacts）。"""
     video_record = dict(video_record or {})
     processed_path = Path(video_record.get("processed_file_path") or "")
     # body/ASS 内部产物：跳过等于当前成片的（降级路径下 body 可能就是成片本身）。
+    deferred_files = []
+    deferred_dirs = []
     for key in ("editing_body_path", "editing_ass_path"):
         candidate = Path(video_record.get(key) or "")
         if candidate.is_file() and candidate != processed_path:
-            safe_unlink(candidate)
+            if delete_files:
+                safe_unlink(candidate)
+            else:
+                deferred_files.append(candidate)
     # 片头渲染临时目录：按 video_id 查历史 job_id，清理 {job_id}_editing_intro。
     video_id = video_record.get("video_id") or video_record.get("id") or ""
     if video_id and cursor is not None:
@@ -899,13 +904,28 @@ def _cleanup_editing_v1_artifacts(video_record, *, cursor=None):
             )
             job_ids = [str(row[0]) for row in cursor.fetchall()]
         except Exception as exc:
-            backend_logger.warning("查询历史任务失败，跳过 work_dir 清理 video_id=%s %s", video_id, exc)
+            backend_logger.warning(
+                "editing artifact lookup failed : video_id = %s | error_type = %s",
+                video_id,
+                type(exc).__name__,
+            )
             job_ids = []
         for job_id in job_ids:
-            safe_rmtree(YOUTUBE_PROCESSED_DIR / f"{job_id}_editing_intro")
+            intro_dir = YOUTUBE_PROCESSED_DIR / f"{job_id}_editing_intro"
+            if delete_files:
+                safe_rmtree(intro_dir)
+            else:
+                deferred_dirs.append(intro_dir)
+    return {"files": deferred_files, "dirs": deferred_dirs}
 
 
-def delete_youtube_video_record(video_id, owner_user_id):
+def delete_youtube_video_record(video_id, owner_user_id, enforce_material_restrictions=False):
+    backend_logger.info(
+        "youtube video delete started : video_id = %s | owner_user_id = %s | enforce_material_restrictions = %s",
+        video_id,
+        owner_user_id,
+        enforce_material_restrictions,
+    )
     init_youtube_video_table()
     with _db_connect() as conn:
         conn.row_factory = True
@@ -938,7 +958,7 @@ def delete_youtube_video_record(video_id, owner_user_id):
 
         processed_material = _find_latest_youtube_material(cursor, video_id, "youtube_processed", owner_user_id)
         processed_path = Path(video_record["processed_file_path"]) if video_record["processed_file_path"] else None
-        if not is_published_archived and (processed_material or (processed_path and processed_path.exists())):
+        if enforce_material_restrictions and not is_published_archived and (processed_material or (processed_path and processed_path.exists())):
             raise WorkflowConflictError(
                 "该视频已存在处理后视频，请先删除对应处理后视频，再删除视频线索。",
                 WORKFLOW_ERROR_DELETE_PROCESSED_EXISTS,
@@ -948,7 +968,7 @@ def delete_youtube_video_record(video_id, owner_user_id):
         download_material = _find_latest_youtube_material(cursor, video_id, "youtube_download", owner_user_id)
         downloaded_file_path = video_record.get("downloaded_file_path") or ""
         download_status = int(video_record.get("download_status") or 0)
-        if not is_published_archived and (download_material or downloaded_file_path or download_status == 1):
+        if enforce_material_restrictions and not is_published_archived and (download_material or downloaded_file_path or download_status == 1):
             raise WorkflowConflictError(
                 "该视频已存在下载视频，请先删除对应下载视频，再删除视频线索。",
                 WORKFLOW_ERROR_DELETE_DOWNLOAD_EXISTS,
@@ -960,7 +980,46 @@ def delete_youtube_video_record(video_id, owner_user_id):
                 },
             )
 
-        _cleanup_editing_v1_artifacts(video_record, cursor=cursor)
+        # 先完成数据库删除并提交，再清理本地文件，避免事务回滚后留下断链记录。
+        deferred_file_records = []
+        deferred_transcript_files = _delete_youtube_transcript_cache(video_record, delete_files=False)
+        _delete_youtube_download_materials_for_video(
+            cursor,
+            video_id,
+            owner_user_id,
+            video_row=video_record,
+            deferred_file_records=deferred_file_records,
+        )
+        cursor.execute('''
+        SELECT * FROM file_records
+        WHERE source_video_id = %s AND source_type = 'youtube_processed'
+          AND owner_user_id = %s
+        ''', (video_id, owner_user_id))
+        processed_records = [dict(row) for row in cursor.fetchall()]
+        deferred_file_records.extend(processed_records)
+        processed_record_paths = {
+            str(_material_file_path(record))
+            for record in processed_records
+            if _material_file_path(record)
+        }
+        if processed_path and str(processed_path) not in processed_record_paths:
+            deferred_file_records.append({
+                "source_type": "youtube_processed",
+                "file_path": str(processed_path),
+                "storage_key": str(processed_path),
+            })
+        cursor.execute('''
+        DELETE FROM file_records
+        WHERE source_video_id = %s
+          AND source_type = 'youtube_processed'
+          AND owner_user_id = %s
+        ''', (video_id, owner_user_id))
+
+        deferred_editing_artifacts = _cleanup_editing_v1_artifacts(
+            video_record,
+            cursor=cursor,
+            delete_files=False,
+        )
         if not is_published_archived:
             cursor.execute('''
             DELETE FROM youtube_workflow_events
@@ -978,8 +1037,29 @@ def delete_youtube_video_record(video_id, owner_user_id):
         cursor.execute("DELETE FROM youtube_videos WHERE video_id = %s AND owner_user_id = %s", (video_id, owner_user_id))
         deleted = cursor.rowcount
         conn.commit()
+    for record in deferred_file_records:
+        _delete_material_files(record)
+    for path in deferred_transcript_files:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError as exc:
+            backend_logger.warning(
+                "youtube transcript cleanup failed : video_id = %s | error_type = %s",
+                video_id,
+                type(exc).__name__,
+            )
+    for path in deferred_editing_artifacts["files"]:
+        safe_unlink(path)
+    for path in deferred_editing_artifacts["dirs"]:
+        safe_rmtree(path)
     if not deleted:
         raise LookupError("视频线索不存在")
+    backend_logger.info(
+        "youtube video delete completed : video_id = %s | owner_user_id = %s | published_archived = %s",
+        video_id,
+        owner_user_id,
+        is_published_archived,
+    )
     return {"videoId": video_id}
 
 
@@ -990,9 +1070,15 @@ def delete_youtube_video_records(video_ids, owner_user_id):
             results.append({
                 "videoId": video_id,
                 "success": True,
-                "data": delete_youtube_video_record(video_id, owner_user_id),
+                "data": delete_youtube_video_record(video_id, owner_user_id, enforce_material_restrictions=True),
             })
         except WorkflowConflictError as exc:
+            backend_logger.warning(
+                "youtube video delete blocked : video_id = %s | owner_user_id = %s | error_type = %s",
+                video_id,
+                owner_user_id,
+                exc.error_type,
+            )
             results.append({
                 "videoId": video_id,
                 "success": False,
@@ -1001,6 +1087,12 @@ def delete_youtube_video_records(video_ids, owner_user_id):
                 "errorType": exc.error_type,
             })
         except Exception as exc:
+            backend_logger.exception(
+                "youtube video delete failed : video_id = %s | owner_user_id = %s | error_type = %s",
+                video_id,
+                owner_user_id,
+                type(exc).__name__,
+            )
             results.append({
                 "videoId": video_id,
                 "success": False,
@@ -1014,7 +1106,7 @@ def delete_youtube_video_records(video_ids, owner_user_id):
     }
 
 
-def _delete_youtube_transcript_cache(video):
+def _delete_youtube_transcript_cache(video, delete_files=True):
     video = dict(video or {})
     video_id = str(video.get("video_id") or video.get("videoId") or "").strip()
     paths = set()
@@ -1028,6 +1120,9 @@ def _delete_youtube_transcript_cache(video):
     deleted = []
     for path in paths:
         if not path.is_file():
+            continue
+        if not delete_files:
+            deleted.append(str(path))
             continue
         try:
             path.unlink()

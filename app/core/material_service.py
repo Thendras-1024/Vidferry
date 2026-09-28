@@ -348,7 +348,13 @@ def delete_material_records(file_ids, owner_user_id):
     }
 
 
-def _delete_youtube_download_materials_for_video(cursor, video_id, owner_user_id, video_row=None):
+def _delete_youtube_download_materials_for_video(
+    cursor,
+    video_id,
+    owner_user_id,
+    video_row=None,
+    deferred_file_records=None,
+):
     patterns = (f'%%"videoId"%%{video_id}%%', f'%%"sourceVideoId"%%{video_id}%%')
     cursor.execute(f'''
     SELECT {_FILE_RECORD_COLUMNS} FROM file_records
@@ -360,10 +366,15 @@ def _delete_youtube_download_materials_for_video(cursor, video_id, owner_user_id
 
     deleted = []
     for record in records:
+        if deferred_file_records is None:
+            files = _delete_material_files(record)
+        else:
+            deferred_file_records.append(record)
+            files = []
         deleted.append({
             "id": record.get("id"),
             "filename": record.get("filename"),
-            "files": _delete_material_files(record),
+            "files": files,
         })
         cursor.execute(
             "DELETE FROM file_records WHERE id = %s AND owner_user_id = %s",
@@ -377,10 +388,15 @@ def _delete_youtube_download_materials_for_video(cursor, video_id, owner_user_id
             "file_path": downloaded_file_path,
             "storage_key": downloaded_file_path,
         }
+        if deferred_file_records is None:
+            files = _delete_material_files(extra_record)
+        else:
+            deferred_file_records.append(extra_record)
+            files = []
         deleted.append({
             "id": None,
             "filename": Path(downloaded_file_path).name,
-            "files": _delete_material_files(extra_record),
+            "files": files,
         })
 
     return deleted
