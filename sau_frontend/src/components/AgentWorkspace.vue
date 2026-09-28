@@ -33,7 +33,10 @@
                   <el-icon class="is-loading"><Loading /></el-icon><span>正在加载更早消息</span>
                 </div>
                 <div v-for="message in agentMessages" :key="message.id" class="agent-message" :class="`is-${message.role}`">
-                  <div class="agent-message-role">{{ message.role === 'user' ? '你' : 'Agent' }}</div>
+                  <div class="agent-message-role">
+                    <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Agent 头像">
+                    <span>{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+                  </div>
                   <div class="agent-message-content">
                     <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                       <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon><span>{{ message.statusMessage || '正在思考' }}</span>
@@ -365,7 +368,7 @@
         <div class="agent-panel">
         <div class="agent-context-card">
           <div class="agent-avatar">
-            <el-icon><ChatDotRound /></el-icon>
+            <img :src="agentAvatarUrl" alt="Agent 头像">
           </div>
           <div class="agent-context-copy">
             <strong>受控项目助手</strong>
@@ -421,7 +424,10 @@
             class="agent-message"
             :class="`is-${message.role}`"
           >
-            <div class="agent-message-role">{{ message.role === 'user' ? '你' : 'Agent' }}</div>
+            <div class="agent-message-role">
+              <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Agent 头像">
+              <span>{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+            </div>
             <div class="agent-message-content">
               <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                 <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon>
@@ -572,6 +578,7 @@ const props = defineProps({
   workspace: { type: Object, required: true },
   showPage: { type: Boolean, default: false },
   agentConfigWarning: { type: String, default: '' },
+  agentAvatarUrl: { type: String, default: '/cat-avatars/4.jpg' },
   formatAgentSessionTime: { type: Function, required: true }
 })
 const emit = defineEmits(['open-memory'])

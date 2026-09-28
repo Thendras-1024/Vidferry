@@ -2,7 +2,7 @@
   <section class="profile-page">
     <div class="profile-panel">
       <header>
-        <el-avatar :size="56" :src="userStore.userInfo?.avatarUrl || '/vidferry-icon.svg'">{{ initial }}</el-avatar>
+        <el-avatar :size="56" :src="avatarUrl">{{ initial }}</el-avatar>
         <div><h1>个人资料</h1><p>头像将在后续版本支持自定义。</p></div>
       </header>
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="submit">
@@ -17,12 +17,14 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import { DEFAULT_USER_AVATAR } from '@/utils/catAvatars'
 
 const userStore = useUserStore()
 const formRef = ref(null)
 const loading = ref(false)
 const form = reactive({ displayName: userStore.userInfo?.displayName || '' })
 const initial = computed(() => String(userStore.userInfo?.displayName || 'U').slice(0, 1).toUpperCase())
+const avatarUrl = computed(() => userStore.userInfo?.avatarUrl || DEFAULT_USER_AVATAR)
 const rules = { displayName: [{ required: true, message: '请输入昵称', trigger: 'blur' }, { min: 2, max: 32, message: '昵称长度须为 2 到 32 个字符', trigger: 'blur' }] }
 
 const submit = async () => {

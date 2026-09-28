@@ -509,13 +509,53 @@
   place-items: center;
   flex: 0 0 auto;
   border-radius: 8px;
+  overflow: hidden;
   color: #fff;
   background: var(--vf-primary);
   box-shadow: 0 8px 18px rgba(64, 158, 255, 0.18);
 
-  .el-icon {
-    font-size: 19px;
+  img { width: 100%; height: 100%; object-fit: cover; }
+}
+
+.agent-avatar-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.agent-avatar-option {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  padding: 8px;
+  border: 1px solid $border-lighter;
+  border-radius: 8px;
+  color: $text-regular;
+  background: var(--vf-surface);
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible,
+  &.is-selected {
+    border-color: $primary-color;
+    box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.16);
   }
+
+  img {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  span { font-size: 12px; }
+  .el-icon { position: absolute; top: 8px; right: 8px; color: $primary-color; }
+}
+
+@media (max-width: 480px) {
+  .agent-avatar-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .agent-avatar-option img { width: 56px; height: 56px; }
 }
 
 .agent-context-copy {
@@ -610,9 +650,19 @@
 }
 
 .agent-message-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: $text-secondary;
   font-size: 12px;
   line-height: 1;
+}
+
+.agent-message-role img {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  object-fit: cover;
 }
 
 .agent-message-content {

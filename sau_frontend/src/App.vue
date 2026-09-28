@@ -98,7 +98,7 @@
             <div class="user-dock-row">
               <el-dropdown trigger="click" placement="top-start" @command="handleUserCommand">
                 <button class="user-dock-profile" type="button">
-                  <el-avatar :size="36" :src="userStore.userInfo?.avatarUrl || '/vidferry-icon.svg'">{{ userInitial }}</el-avatar>
+                  <el-avatar :size="36" :src="userAvatarUrl">{{ userInitial }}</el-avatar>
                   <span v-show="!isCollapse" class="user-dock-copy">
                     <strong>{{ userStore.userInfo?.displayName || userStore.userInfo?.username }}</strong>
                     <small>{{ isAdmin ? '管理员' : '已登录' }}</small>
@@ -109,11 +109,13 @@
                   <el-dropdown-menu>
                     <el-dropdown-item command="profile">个人资料</el-dropdown-item>
                     <el-dropdown-item command="password">修改密码</el-dropdown-item>
+                    <el-dropdown-item command="blacklist">我的黑名单</el-dropdown-item>
                     <el-dropdown-item command="about">帮助与版本</el-dropdown-item>
                     <el-dropdown-item v-if="isAdmin" command="users" divided>用户与安全</el-dropdown-item>
                     <el-dropdown-item command="statistics">处理统计</el-dropdown-item>
                     <el-dropdown-item command="audit">字幕审计与诊断</el-dropdown-item>
                     <el-dropdown-item v-if="isAdmin" command="shortVideoBgm">短视频 BGM 管理</el-dropdown-item>
+                    <el-dropdown-item command="agentAvatar">Agent 头像</el-dropdown-item>
                     <el-dropdown-item command="agentSettings">Agent 设置</el-dropdown-item>
                     <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
                   </el-dropdown-menu>
@@ -314,13 +316,14 @@
               </el-popover>
               <el-dropdown trigger="click" @command="handleUserCommand">
                 <div class="user-dropdown">
-                  <el-avatar :size="32" :src="userStore.userInfo?.avatarUrl || '/vidferry-icon.svg'">{{ userInitial }}</el-avatar>
+                  <el-avatar :size="32" :src="userAvatarUrl">{{ userInitial }}</el-avatar>
                   <span class="username">{{ userStore.userInfo?.displayName }}</span>
                   <el-icon><ArrowDown /></el-icon>
                 </div>
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item command="profile">个人资料</el-dropdown-item>
+                    <el-dropdown-item command="blacklist">我的黑名单</el-dropdown-item>
                     <el-dropdown-item v-if="isAdmin" command="users">用户与安全</el-dropdown-item>
                     <el-dropdown-item command="password">修改密码</el-dropdown-item>
                     <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
@@ -357,6 +360,7 @@
           />
           <AgentWorkspace
             :workspace="agentWorkspace"
+            :agent-avatar-url="selectedAgentAvatar"
             :show-page="route.path === '/'"
             :agent-config-warning="agentConfigWarning"
             :format-agent-session-time="formatAgentSessionTime"
@@ -367,16 +371,39 @@
         </el-main>
       </el-container>
     </el-container>
+    <el-dialog v-model="agentAvatarDialogVisible" title="选择 Agent 头像" width="min(520px, calc(100vw - 32px))">
+      <div class="agent-avatar-picker" role="radiogroup" aria-label="Agent 头像选项">
+        <button
+          v-for="avatar in CAT_AVATARS"
+          :key="avatar.id"
+          type="button"
+          class="agent-avatar-option"
+          :class="{ 'is-selected': selectedAgentAvatar === avatar.src }"
+          role="radio"
+          :aria-checked="selectedAgentAvatar === avatar.src"
+          :aria-label="avatar.name"
+          @click="selectedAgentAvatar = avatar.src"
+        >
+          <img :src="avatar.src" :alt="avatar.name">
+          <span>{{ avatar.name }}</span>
+          <el-icon v-if="selectedAgentAvatar === avatar.src"><Check /></el-icon>
+        </button>
+      </div>
+      <template #footer>
+        <el-button @click="agentAvatarDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="agentAvatarSaving" @click="saveSelectedAgentAvatar">保存头像</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 <script setup>
 import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElNotification } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import {
   HomeFilled, User, DataAnalysis, ArrowDown,
   Fold, Picture, Upload, Search, Bell, Setting, ChatDotRound, DocumentCopy, Loading, Plus, RefreshRight, Clock, Delete, DocumentChecked, Cpu, Moon, Sunny,
-  MoreFilled, Top, Promotion, VideoPlay, CollectionTag, TrendCharts
+  MoreFilled, Top, Promotion, VideoPlay, CollectionTag, TrendCharts, Check
 } from '@element-plus/icons-vue'
 import { accountApi } from '@/api/account'
 import { commonApi } from '@/api/common'
@@ -390,6 +417,7 @@ import TaskCenter from '@/components/TaskCenter.vue'
 import AgentMemoryManager from '@/components/AgentMemoryManager.vue'
 import AgentWorkspace from '@/components/AgentWorkspace.vue'
 import { useAgentWorkspace } from '@/composables/useAgentWorkspace'
+import { CAT_AVATARS, DEFAULT_AGENT_AVATAR, DEFAULT_USER_AVATAR, getAgentAvatar, saveAgentAvatar } from '@/utils/catAvatars'
 const route = useRoute()
 const router = useRouter()
 const accountStore = useAccountStore()
@@ -398,6 +426,10 @@ const notificationStore = useNotificationStore()
 const userStore = useUserStore()
 const isAdmin = computed(() => userStore.userInfo?.role === 'admin')
 const userInitial = computed(() => String(userStore.userInfo?.displayName || userStore.userInfo?.username || 'U').slice(0, 1).toUpperCase())
+const userAvatarUrl = computed(() => userStore.userInfo?.avatarUrl || DEFAULT_USER_AVATAR)
+const selectedAgentAvatar = ref(DEFAULT_AGENT_AVATAR)
+const agentAvatarDialogVisible = ref(false)
+const agentAvatarSaving = ref(false)
 const THEME_STORAGE_KEY = 'vidferry:theme'
 const themeMode = ref(localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light')
 const isDarkTheme = computed(() => themeMode.value === 'dark')
@@ -541,7 +573,13 @@ const handleMessageAction = (message) => {
 
 const handleUserCommand = async command => {
   if (command === 'profile') return router.push('/profile')
+  if (command === 'agentAvatar') {
+    selectedAgentAvatar.value = getAgentAvatar(userStore.userInfo?.id)
+    agentAvatarDialogVisible.value = true
+    return
+  }
   if (command === 'users') return router.push('/user-management')
+  if (command === 'blacklist') return router.push('/blacklist')
   if (command === 'statistics') return router.push('/workflow-statistics')
   if (command === 'audit') return router.push('/subtitle-audit')
   if (command === 'shortVideoBgm') return router.push('/short-video-bgm')
@@ -556,6 +594,22 @@ const handleUserCommand = async command => {
     await userStore.logout()
     window.location.hash = '#/login'
     window.location.reload()
+  }
+}
+
+const saveSelectedAgentAvatar = () => {
+  if (agentAvatarSaving.value) return
+  const previous = getAgentAvatar(userStore.userInfo?.id)
+  agentAvatarSaving.value = true
+  try {
+    saveAgentAvatar(userStore.userInfo?.id, selectedAgentAvatar.value)
+    ElMessage.success('Agent 头像已更新')
+    agentAvatarDialogVisible.value = false
+  } catch (error) {
+    selectedAgentAvatar.value = previous
+    ElMessage.error(error?.message || 'Agent 头像保存失败，已保留当前头像')
+  } finally {
+    agentAvatarSaving.value = false
   }
 }
 
@@ -619,6 +673,7 @@ const initializeAuthenticatedWorkspace = () => {
 }
 
 watch(() => userStore.userInfo?.id || 0, (userId, previousUserId) => {
+  selectedAgentAvatar.value = getAgentAvatar(userId)
   if (previousUserId && previousUserId !== userId) {
     clearAgentWorkspace()
     appStore.resetUserWorkspace()
