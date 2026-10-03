@@ -19,7 +19,10 @@
     <div v-if="card.items?.length" class="video-list">
       <label v-for="video in card.items" :key="video.id" class="video-row">
         <el-checkbox :model-value="isSelected(video.id)" @change="checked => toggle(video.id, checked)" />
-        <el-image v-if="video.thumbnail" :src="video.thumbnail" fit="cover" class="video-cover" />
+        <el-image v-if="video.thumbnail" :src="resolveAgentAssetUrl(video.thumbnail)" :alt="`${video.title || '视频'}封面`" fit="cover" class="video-cover">
+          <template #error><div class="video-cover-fallback">暂无封面</div></template>
+        </el-image>
+        <div v-else class="video-cover is-empty">暂无封面</div>
         <div class="video-copy">
           <strong :title="video.originalTitle || video.title">{{ video.title || '未命名视频' }}</strong>
           <small>原视频标题：{{ video.originalTitle || video.title || '未知' }}</small>
@@ -47,6 +50,7 @@
 <script setup>
 import { computed } from 'vue'
 import { formatBeijingTime } from '@/utils/time'
+import { resolveAgentAssetUrl } from '@/utils/agentAssets'
 
 const props = defineProps({
   card: { type: Object, required: true },
@@ -136,6 +140,16 @@ footer span,
   flex: 0 0 auto;
   border-radius: 4px;
   background: var(--el-fill-color-light);
+}
+
+.video-cover.is-empty,
+.video-cover-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
 }
 
 .video-copy {

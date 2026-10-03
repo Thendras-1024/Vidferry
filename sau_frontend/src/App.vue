@@ -177,7 +177,7 @@
               </el-button>
               <div v-if="route.path === '/'" class="agent-header-status" role="status">
                 <span class="status-pulse" :class="{ 'is-warning': agentConfigWarning }" />
-                <span class="agent-header-status-label">{{ agentConfigWarning ? '配置待检查' : 'Agent 在线' }}</span>
+                <span class="agent-header-status-label">{{ agentConfigWarning ? '配置待检查' : 'Evelyn 在线' }}</span>
                 <el-tag size="small" effect="plain" :type="agentSessionSource === 'feishu' ? 'success' : 'info'">{{ agentSessionSourceLabel }}</el-tag>
                 <el-tooltip content="管理长期记忆" placement="bottom">
                   <el-button text circle aria-label="管理长期记忆" @click="agentMemoryVisible = true"><el-icon><CollectionTag /></el-icon></el-button>

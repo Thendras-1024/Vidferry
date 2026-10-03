@@ -6,8 +6,10 @@
     </header>
     <div class="agent-video-selection-items">
       <article v-for="video in videos" :key="video.id" class="agent-video-selection-item">
-        <el-image v-if="video.thumbnail" :src="video.thumbnail" fit="cover" class="agent-video-selection-cover" />
-        <div v-else class="agent-video-selection-cover is-empty">视频</div>
+        <el-image v-if="video.thumbnail" :src="resolveAgentAssetUrl(video.thumbnail)" :alt="`${video.title || '视频'}封面`" fit="cover" class="agent-video-selection-cover">
+          <template #error><div class="agent-video-selection-cover-fallback">暂无封面</div></template>
+        </el-image>
+        <div v-else class="agent-video-selection-cover is-empty">暂无封面</div>
         <div class="agent-video-selection-copy">
           <strong :title="video.title">{{ video.title || '未命名视频' }}</strong>
           <small>{{ [video.channel, video.duration].filter(Boolean).join(' · ') || '作者和时长未知' }}</small>
@@ -25,6 +27,7 @@
 
 <script setup>
 import { Close } from '@element-plus/icons-vue'
+import { resolveAgentAssetUrl } from '@/utils/agentAssets'
 
 defineProps({
   count: { type: Number, default: 0 },
@@ -89,11 +92,16 @@ header {
   background: var(--el-fill-color-light);
 }
 
-.agent-video-selection-cover.is-empty {
+.agent-video-selection-cover.is-empty,
+.agent-video-selection-cover-fallback {
   display: grid;
   place-items: center;
+  width: 100%;
+  height: 100%;
   color: var(--el-text-color-placeholder);
-  font-size: 11px;
+  font-size: 9px;
+  line-height: 1.2;
+  text-align: center;
 }
 
 .agent-video-selection-copy {
