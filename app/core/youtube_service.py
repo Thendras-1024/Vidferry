@@ -299,7 +299,17 @@ def save_one_youtube_video(video, query, owner_user_id, job_created_at="", group
         _resolve_youtube_group(cursor, owner_user_id, group_id)
         result = _save_one_youtube_video_with_cursor(cursor, video, query, owner_user_id, job_created_at, group_id)
     if result.get("decision") == "created" and result.get("item"):
-        _queue_source_title_translations(owner_user_id, [result["item"]], 1)
+        translated_title = str(video.get("translatedTitle") or video.get("chineseTitle") or "").strip()
+        store_translation = globals().get("_store_source_title_translation")
+        if translated_title and _is_valid_source_title_translation(translated_title) and callable(store_translation):
+            store_translation(
+                owner_user_id,
+                result["item"].get("id") or video.get("id"),
+                result["item"].get("title") or video.get("title") or "",
+                translated_title,
+            )
+        else:
+            _queue_source_title_translations(owner_user_id, [result["item"]], 1)
     return result
 
 

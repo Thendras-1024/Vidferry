@@ -10,6 +10,33 @@ _TITLE_TRANSLATION_FAILURE_BACKOFF_SECONDS = 6 * 3600
 _TITLE_TRANSLATION_PAGE_LIMIT = 20
 
 
+def _store_source_title_translation(owner_user_id, video_id, source_title, translated_title, error=None):
+    job = {"ownerUserId": int(owner_user_id), "videoId": str(video_id or ""), "title": str(source_title or "")}
+    event_id = start_workflow_event(job, "source_title_translation", "正在翻译原视频标题")
+    if error is None:
+        finish_workflow_event(
+            event_id,
+            "success",
+            "原视频标题翻译完成",
+            metadata={
+                "sourceTitleOriginal": str(source_title or ""),
+                "sourceTitleZh": str(translated_title or ""),
+                "sourceTitleTranslationStatus": "success",
+            },
+        )
+        return
+    finish_workflow_event(
+        event_id,
+        "failed",
+        f"原视频标题翻译失败 : error_type = {type(error).__name__}",
+        metadata={
+            "sourceTitleOriginal": str(source_title or ""),
+            "sourceTitleTranslationStatus": "failed",
+            "errorType": type(error).__name__,
+        },
+    )
+
+
 def _source_title_translation_map(cursor, video_ids, owner_user_id):
     video_ids = [str(video_id or "").strip() for video_id in video_ids if str(video_id or "").strip()]
     if not video_ids:
@@ -95,14 +122,31 @@ def _source_title_translation_candidates(cursor, videos, owner_user_id, limit=No
 
 def _run_source_title_translation_batch(owner_user_id, videos):
     try:
-        for video in videos:
+        results = _translate_source_titles([video.get("title") or "" for video in videos])
+        succeeded = 0
+        for video, result in zip(videos, results):
             video_id = str(video.get("video_id") or "").strip()
-            if video_id:
-                _ensure_source_title_translation({
-                    "ownerUserId": owner_user_id,
-                    "videoId": video_id,
-                    "title": video.get("title") or "",
-                })
+            if not video_id:
+                continue
+            translated_title = str(result.get("translatedTitle") or "").strip()
+            if result.get("status") in {"translated", "native"} and translated_title:
+                _store_source_title_translation(owner_user_id, video_id, video.get("title") or "", translated_title)
+                succeeded += 1
+            else:
+                _store_source_title_translation(
+                    owner_user_id,
+                    video_id,
+                    video.get("title") or "",
+                    "",
+                    RuntimeError("标题翻译失败"),
+                )
+        backend_logger.info(
+            "source title translation batch completed : owner_user_id = %s | count = %s | success_count = %s | failed_count = %s",
+            owner_user_id,
+            len(videos),
+            succeeded,
+            len(videos) - succeeded,
+        )
     finally:
         with _TITLE_TRANSLATION_LOCK:
             for video in videos:

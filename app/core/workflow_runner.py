@@ -238,15 +238,19 @@ def _ensure_source_title_translation(job):
         return ""
     event_id = start_workflow_event(job, "source_title_translation", "正在翻译原视频标题")
     try:
-        translated = _translate_segments([{"text": source_title}], "zh-CN", allow_unchanged=True)
-        title = str((translated[0] if translated else {}).get("subtitle") or "").strip()
+        translated = _translate_source_titles([source_title])
+        title = str((translated[0] if translated else {}).get("translatedTitle") or "").strip()
         if not _is_valid_source_title_translation(title):
             raise RuntimeError("原视频标题翻译结果为空")
         finish_workflow_event(
             event_id,
             "success",
             "原视频标题翻译完成",
-            metadata={"sourceTitleZh": title, "sourceTitleTranslationStatus": "success"},
+            metadata={
+                "sourceTitleOriginal": source_title,
+                "sourceTitleZh": title,
+                "sourceTitleTranslationStatus": "success",
+            },
         )
         return title
     except Exception as exc:

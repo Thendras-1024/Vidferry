@@ -375,6 +375,7 @@ def _translate_segments(
     job_id="",
     source_language="",
     allow_unchanged=False,
+    log_context="subtitle",
 ):
     target_language, language_meta = _subtitle_language_meta(target_language)
     source_language = _normalize_subtitle_source_language(source_language)
@@ -398,8 +399,14 @@ def _translate_segments(
     request_timeout = TRANSLATION_REQUEST_TIMEOUT
     fallback_line_limit = TRANSLATION_FALLBACK_LINE_LIMIT
 
+    is_source_title = log_context == "source_title"
+    log_event = "source title translation" if is_source_title else "subtitle translation"
+    content_label = "标题" if is_source_title else "字幕"
+    unit_label = "条" if is_source_title else "段"
+    batch_label = "标题批次" if is_source_title else "批次"
+
     def log(message):
-        _subtitle_stage_log("info", "subtitle translation : job_id = %s | %s", job_id or "-", message)
+        _subtitle_stage_log("info", f"{log_event} : job_id = %s | %s", job_id or "-", message)
 
     def translate_text(text):
         last_error = None
@@ -441,22 +448,23 @@ def _translate_segments(
         current_batch = batch[:]
         current_indices = batch_indices[:]
         batch_chars = sum(len(item) for item in current_batch)
-        log(f"开始翻译批次 {batch_number}: {len(current_batch)} 段, {batch_chars} 字符, timeout={request_timeout}s")
-        update_translation_progress(f"正在翻译字幕 {translated_count}/{total_segments} 段，批次 {batch_number}")
+        log(f"开始翻译{batch_label} {batch_number}: {len(current_batch)} {unit_label}, {batch_chars} 字符, timeout={request_timeout}s")
+        update_translation_progress(f"正在翻译{content_label} {translated_count}/{total_segments} {unit_label}，批次 {batch_number}")
         batch_failed = False
         try:
             started_at = time.time()
             translated_text = translate_text("\n".join(current_batch))
             lines = [line.strip() for line in str(translated_text).splitlines()]
-            log(f"批次 {batch_number} 翻译完成，用时 {time.time() - started_at:.1f}s")
+            log(f"{batch_label} {batch_number} 翻译完成，用时 {time.time() - started_at:.1f}s")
         except Exception as exc:
             batch_failed = True
-            log(f"批次 {batch_number} 翻译失败，准备兜底重试或终止任务: error_type = {exc.__class__.__name__}")
+            log(f"{batch_label} {batch_number} 翻译失败，准备兜底重试或终止任务: error_type = {exc.__class__.__name__}")
             lines = []
 
         if batch_failed:
             if len(current_batch) > fallback_line_limit:
-                log(f"批次 {batch_number} 批量请求失败，改为每 {fallback_line_limit} 段拆分重试")
+                retry_label = "逐标题" if is_source_title else f"每 {fallback_line_limit} 段拆分"
+                log(f"{batch_label} {batch_number} 批量请求失败，改为{retry_label}重试")
             lines = []
             for chunk_start in range(0, len(current_batch), fallback_line_limit):
                 chunk = current_batch[chunk_start:chunk_start + fallback_line_limit]
@@ -464,26 +472,26 @@ def _translate_segments(
                     try:
                         started_at = time.time()
                         line = str(translate_text(text)).strip()
-                        log(f"批次 {batch_number} 逐段 {offset}/{len(current_batch)} 完成，用时 {time.time() - started_at:.1f}s")
+                        log(f"{batch_label} {batch_number} 逐{unit_label} {offset}/{len(current_batch)} 完成，用时 {time.time() - started_at:.1f}s")
                         lines.append(line)
                     except Exception as exc:
-                        log(f"批次 {batch_number} 逐段 {offset}/{len(current_batch)} 失败: error_type = {exc.__class__.__name__}")
+                        log(f"{batch_label} {batch_number} 逐{unit_label} {offset}/{len(current_batch)} 失败: error_type = {exc.__class__.__name__}")
                         raise RuntimeError("字幕翻译失败，请检查网络或翻译服务。") from exc
                     translated_count += 1
                     update_translation_progress()
         elif len(lines) != len(current_batch):
             log(
-                f"批次 {batch_number} 返回行数不匹配: expected={len(current_batch)}, actual={len(lines)}，改为逐段翻译"
+                f"{batch_label} {batch_number} 返回行数不匹配: expected={len(current_batch)}, actual={len(lines)}，改为逐{unit_label}翻译"
             )
             lines = []
             for offset, text in enumerate(current_batch, start=1):
                 try:
                     started_at = time.time()
                     line = str(translate_text(text)).strip()
-                    log(f"批次 {batch_number} 逐段 {offset}/{len(current_batch)} 完成，用时 {time.time() - started_at:.1f}s")
+                    log(f"{batch_label} {batch_number} 逐{unit_label} {offset}/{len(current_batch)} 完成，用时 {time.time() - started_at:.1f}s")
                     lines.append(line)
                 except Exception as exc:
-                    log(f"批次 {batch_number} 逐段 {offset}/{len(current_batch)} 失败: error_type = {exc.__class__.__name__}")
+                    log(f"{batch_label} {batch_number} 逐{unit_label} {offset}/{len(current_batch)} 失败: error_type = {exc.__class__.__name__}")
                     raise RuntimeError("字幕翻译失败，请检查网络或翻译服务。") from exc
                 translated_count += 1
                 update_translation_progress()
@@ -501,7 +509,7 @@ def _translate_segments(
         batch.clear()
         batch_indices.clear()
 
-    log(f"开始翻译字幕: {total_segments} 段 -> {language_meta['label']}, batch_max_chars={max_chars}")
+    log(f"开始翻译{content_label}: {total_segments} {unit_label} -> {language_meta['label']}, batch_max_chars={max_chars}")
     for index, segment in enumerate(segments):
         text = segment["text"]
         if sum(len(item) for item in batch) + len(text) + len(batch) > max_chars:
@@ -509,7 +517,7 @@ def _translate_segments(
         batch.append(text)
         batch_indices.append(index)
     flush_batch()
-    log(f"字幕翻译结束: {translated_count}/{total_segments} 段")
+    log(f"{content_label}翻译结束: {translated_count}/{total_segments} {unit_label}")
     unchanged_count = sum(
         1
         for segment in translated
@@ -521,6 +529,70 @@ def _translate_segments(
     if job_id and total_segments:
         _update_translate_progress(job_id, 45, f"{language_meta['label']}字幕处理完成 {translated_count}/{total_segments} 段")
     return translated
+
+
+def _translate_source_titles(titles):
+    """批量翻译完整标题；批量失败时逐标题隔离失败项。"""
+    results = [None] * len(titles or [])
+    pending_indices = []
+    pending_segments = []
+    for index, value in enumerate(titles or []):
+        title = str(value or "").strip()
+        if not title:
+            results[index] = {"sourceTitle": "", "translatedTitle": "", "status": "empty"}
+        elif re.search(r"[\u4e00-\u9fff]", title):
+            results[index] = {"sourceTitle": title, "translatedTitle": title, "status": "native"}
+        else:
+            pending_indices.append(index)
+            pending_segments.append({"text": title})
+    if not pending_segments:
+        return results
+
+    try:
+        translated = _translate_segments(
+            pending_segments,
+            "zh-CN",
+            allow_unchanged=True,
+            log_context="source_title",
+        )
+        if len(translated) != len(pending_segments):
+            raise RuntimeError("标题批量翻译返回数量不匹配")
+        for index, segment in zip(pending_indices, translated):
+            source_title = str((titles or [])[index] or "").strip()
+            value = str(segment.get("subtitle") or "").strip()
+            if not _is_valid_source_title_translation(value):
+                raise RuntimeError("标题批量翻译结果无效")
+            results[index] = {"sourceTitle": source_title, "translatedTitle": value, "status": "translated"}
+        return results
+    except Exception as exc:
+        _subtitle_stage_log(
+            "warning",
+            "source title translation batch fallback : count = %s | error_type = %s",
+            len(pending_segments),
+            type(exc).__name__,
+        )
+
+    for index, segment in zip(pending_indices, pending_segments):
+        source_title = segment["text"]
+        try:
+            translated = _translate_segments(
+                [segment],
+                "zh-CN",
+                allow_unchanged=True,
+                log_context="source_title",
+            )
+            value = str((translated[0] if translated else {}).get("subtitle") or "").strip()
+            if not _is_valid_source_title_translation(value):
+                raise RuntimeError("标题翻译结果无效")
+            results[index] = {"sourceTitle": source_title, "translatedTitle": value, "status": "translated"}
+        except Exception as exc:
+            results[index] = {"sourceTitle": source_title, "translatedTitle": "", "status": "failed"}
+            _subtitle_stage_log(
+                "warning",
+                "source title translation failed : error_type = %s",
+                type(exc).__name__,
+            )
+    return results
 
 
 def _strip_periods_after_review(segments, target_language):

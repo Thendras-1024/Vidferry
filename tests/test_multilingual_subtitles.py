@@ -156,6 +156,23 @@ def test_title_translation_accepts_unchanged_source_title(monkeypatch):
     assert translated[0]["subtitle"] == source_title
 
 
+def test_source_title_translation_batches_without_splitting_titles(monkeypatch):
+    backend = create_backend_module()
+    monkeypatch.setattr(backend, "TRANSLATION_BATCH_MAX_CHARS", 12)
+    requests = []
+
+    def fake_google_translate(text, *_args):
+        requests.append(text)
+        return "\n".join(f"译 {line}" for line in text.splitlines())
+
+    monkeypatch.setattr(backend, "_google_translate_text", fake_google_translate)
+
+    translated = backend._translate_source_titles(["First", "Second", "Third"])
+
+    assert requests == ["First\nSecond", "Third"]
+    assert [item["status"] for item in translated] == ["translated", "translated", "translated"]
+
+
 def test_source_title_translation_cache_rejects_error_page_text():
     backend = create_backend_module()
 
