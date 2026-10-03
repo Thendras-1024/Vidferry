@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "youtube-url-import",
+  "agentInvocable": true,
+  "domain": "discover_videos",
+  "description": "识别用户消息中的一个或多个明确 YouTube URL，读取公开元数据并准备视频线索导入提案。适用于‘把这些链接导入’及指定已有分组的导入；不会直接下载、处理或发布。若只有关键词没有 URL，应使用 youtube-video-search；若对象是爆款分析看板条目，应使用 viral-video-board-action。",
+  "useWhen": ["消息包含一个或多个 YouTube URL", "用户要求把 URL 导入视频线索或指定分组", "URL 后紧跟中文导入指令"],
+  "avoidWhen": ["只有搜索关键词而没有 URL", "查询已导入但未下载的视频", "操作爆款分析看板条目"],
+  "actions": {
+    "inspect": {
+      "description": "只读取一个或多个 URL 的公开元数据。",
+      "inputSchema": {"type": "object", "required": ["urls"], "additionalProperties": false, "properties": {"urls": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}}}},
+      "allowedTools": ["inspect_youtube_url"],
+      "readOnly": true,
+      "confirmation": "none"
+    },
+    "prepare_import": {
+      "description": "读取 URL 元数据并生成待确认的线索导入提案，可携带已有分组 ID 或名称。",
+      "inputSchema": {"type": "object", "required": ["urls"], "additionalProperties": false, "properties": {"urls": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string"}}, "groupId": {"type": ["integer", "null"]}, "groupName": {"type": ["string", "null"]}}},
+      "allowedTools": ["inspect_youtube_url"],
+      "readOnly": false,
+      "confirmation": "proposal"
+    }
+  }
+}

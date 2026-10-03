@@ -184,3 +184,54 @@ def test_resolved_approval_cannot_be_replayed(monkeypatch):
     backend._agent_resolve_approval_request(request["requestId"], "session-1", "reject")
     with pytest.raises(ValueError, match="已处理"):
         backend._agent_resolve_approval_request(request["requestId"], "session-1", "reject")
+
+
+def test_existing_url_import_skill_creates_and_confirms_one_four_url_batch(monkeypatch):
+    backend, _groups, _session = _backend(monkeypatch)
+    urls = [
+        "https://www.youtube.com/watch?v=Y-G0NIwtH9M",
+        "https://www.youtube.com/watch?v=DkUuOr21v4s",
+        "https://www.youtube.com/watch?v=q57D6k_Pdo4",
+        "https://www.youtube.com/watch?v=TPTtcV3qJ4U",
+    ]
+    message = "，".join(urls) + "把这些视频导入"
+
+    def fake_tool(name, args, session_id=""):
+        assert name == "inspect_youtube_url"
+        video_id = args["url"].split("v=", 1)[1]
+        return {"item": {
+            "id": video_id,
+            "url": args["url"],
+            "title": f"Video {video_id}",
+            "channel": f"Channel {video_id}",
+        }}
+
+    saved_ids = []
+    monkeypatch.setattr(backend, "_run_agent_tool", fake_tool)
+    monkeypatch.setattr(backend, "_agent_translate_import_title", lambda title: (title, "unchanged"))
+    monkeypatch.setattr(backend, "claim_agent_proposal_state", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(backend, "update_agent_proposal_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        backend,
+        "save_one_youtube_video",
+        lambda item, _query, _owner, group_id=None: (
+            saved_ids.append(item["id"]) or
+            {"decision": "created", "item": {**item, "groupId": group_id}}
+        ),
+    )
+
+    route = backend._agent_intent_route(message, {})
+    tool_results = backend._fallback_tool_results(message, "session-1", route["tools"])
+    proposal = backend._create_agent_import_proposal("session-1", tool_results, {}, message)
+    result = backend.confirm_agent_import_proposal(
+        proposal["proposalId"],
+        "session-1",
+        selected_ids=[item["id"] for item in proposal["items"]],
+    )
+
+    assert route["skillCall"]["skill"] == "youtube-url-import"
+    assert route["skillCall"]["action"] == "prepare_import"
+    assert route["skillCall"]["params"]["urls"] == urls
+    assert len(proposal["items"]) == 4
+    assert result["createdCount"] == 4
+    assert saved_ids == [url.split("v=", 1)[1] for url in urls]

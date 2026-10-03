@@ -216,6 +216,16 @@ AGENT_TOOL_SPECS = [
         "readOnly": True,
     },
     {
+        "name": "prepare_copywriting_proposal",
+        "description": "根据当前会话选择集和页面上下文创建待发布文案提案；只返回待确认提案。",
+        "parameters": {
+            "type": "object",
+            "properties": {"request": {"type": "string"}},
+            "additionalProperties": False,
+        },
+        "readOnly": False,
+    },
+    {
         "name": "get_workflow_settings",
         "description": "查询当前视频处理工作流设置，不会保存或修改设置。",
         "parameters": {"type": "object", "properties": {}, "additionalProperties": False},

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "account-status",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读查询当前用户已配置平台账号的连接和可用状态。适用于‘账号状态怎么样’；不执行登录、不读取 Cookie 或凭据，也不发布内容。",
+  "useWhen": ["查询账号连接状态", "检查可用发布账号"],
+  "avoidWhen": ["登录账号", "发布视频", "读取凭据"],
+  "actions": {"get": {"description": "读取脱敏账号状态概览。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}}, "allowedTools": ["get_account_status"], "readOnly": true, "confirmation": "none"}}
+}

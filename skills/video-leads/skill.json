@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "video-leads",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "查询当前会话中用户已经勾选的视频线索、状态、最近任务、素材和发布情况。适用于‘这些视频怎么样’等本地选择集问题；不解析外部 URL，不搜索 YouTube，也不直接执行下载、处理或发布。",
+  "useWhen": ["用户询问已选、勾选或当前选择的视频", "页面存在本地视频选择集"],
+  "avoidWhen": ["消息包含新的 YouTube URL", "询问爆款分析看板条目", "搜索新视频"],
+  "actions": {
+    "list_selected": {
+      "description": "读取当前用户已选视频线索。",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}},
+      "allowedTools": ["get_selected_video_leads"],
+      "readOnly": true,
+      "confirmation": "none"
+    }
+  }
+}

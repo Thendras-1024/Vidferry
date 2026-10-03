@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "video-processing",
+  "agentInvocable": true,
+  "domain": "process_media",
+  "description": "为当前会话明确选择的视频准备下载、处理、片头更新或封面重烧提案。适用于用户明确要求这些操作；只生成待确认提案，不用于查询状态或发布。",
+  "useWhen": ["明确要求下载或处理已选视频", "准备片头更新或封面重烧"],
+  "avoidWhen": ["只查询视频状态", "发布视频", "没有目标视频"],
+  "actions": {"prepare": {"description": "准备下载或处理提案。", "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": false, "properties": {"action": {"type": "string", "enum": ["download", "process", "refresh_intro", "cover_reburn"]}}}, "allowedTools": ["prepare_video_action"], "readOnly": true, "confirmation": "proposal"}}
+}

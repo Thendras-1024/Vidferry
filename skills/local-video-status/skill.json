@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "local-video-status",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "查询当前用户本地视频的状态清单、单条详情、当前选择集和成功发布记录。‘待发布视频有哪些’或‘已处理但未发布的视频’必须使用 list_by_status 且 status=processed；不要生成发布建议、排期或平台方案。",
+  "useWhen": ["查询待处理、已下载、已处理未发布、已发布或失败视频", "读取单条本地视频详情或发布记录"],
+  "avoidWhen": ["生成发布排期或发布建议", "搜索新的 YouTube 视频", "查询素材库"],
+  "actions": {
+    "list_by_status": {"description": "按本地状态列出视频；待发布使用 processed。", "inputSchema": {"type": "object", "required": ["status"], "additionalProperties": false, "properties": {"status": {"type": "string", "enum": ["initial", "notDownloaded", "downloaded", "processed", "published", "failed", "abnormal", "running"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}}, "allowedTools": ["list_videos_by_status"], "readOnly": true, "confirmation": "none"},
+    "detail": {"description": "读取一条本地视频详情。", "inputSchema": {"type": "object", "required": ["query"], "additionalProperties": false, "properties": {"query": {"type": "string"}}}, "allowedTools": ["get_video_detail"], "readOnly": true, "confirmation": "none"},
+    "publish_records": {"description": "读取一条视频的成功发布平台记录。", "inputSchema": {"type": "object", "required": ["videoId"], "additionalProperties": false, "properties": {"videoId": {"type": "string"}}}, "allowedTools": ["get_publish_platforms"], "readOnly": true, "confirmation": "none"},
+    "list_selected": {"description": "读取当前会话已选视频的状态线索。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}}, "allowedTools": ["get_selected_video_leads"], "readOnly": true, "confirmation": "none"}
+  }
+}

@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import os as _os
 import re as _re
+import traceback as _agent_traceback
 
 
 _AGENT_SECRET_PATTERNS = [
+    _re.compile(r"(?i)\b(?:authorization|proxy-authorization)\s*[\"']?\s*[:=]\s*(?:bearer\s+|basic\s+)?[^\s,;]+"),
+    _re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+"),
+    _re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|mssql|amqp|amqps)://[^\s\"'，。；;]+"),
+    _re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/@]+@[^\s\"'，。；;]+"),
     _re.compile(r"sk-[A-Za-z0-9_\-]{12,}"),
-    _re.compile(r"(?i)(api[_-]?key|token|cookie|secret|authorization)\s*[:=]\s*[^\s,;]+"),
+    _re.compile(r"(?i)(api[_-]?key|token|cookie|secret|password|passwd|pwd|dsn|connection[_-]?string)\s*[\"']?\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"),
     _re.compile(r"(?i)((?:TEXT|MULTIMODAL)_LLM_API_KEY|OPENAI_API_KEY|AGENT_[A-Z0-9_]*KEY)\s*[:=]\s*[^\s,;]+"),
 ]
 
-_AGENT_ABSOLUTE_PATH_PATTERN = _re.compile(r"(?i)\b[A-Z]:\\[^\s\"'，。；;]+")
+_AGENT_ABSOLUTE_PATH_PATTERN = _re.compile(r"(?i)\b[A-Z]:[\\/][^\s\"'，。；;]+|/(?:home|Users|tmp|var|etc|root|opt)/[^\s\"'，。；;]+")
+_AGENT_SENSITIVE_FIELDS = (
+    "cookie", "token", "password", "passwd", "secret", "api_key", "apikey", "access_key", "private_key",
+    "authorization", "connection_string", "connectionstring", "dsn", "database_url", "databaseurl", "credential",
+    "prompt", "instructions", "reasoning_content", "sensitive",
+)
 
 _AGENT_VAGUE_REQUESTS = (
     "处理一下", "弄一下", "搞一下", "帮我处理", "帮我弄", "帮我搞", "继续做",
@@ -101,16 +111,10 @@ def agent_policy_check(message, context=None):
     # for the video explicitly selected in the UI. The orchestrator still
     # revalidates the video, account and prepublish state before execution.
     proposal_action = any(word in lowered for word in ("下载", "download", "处理", "转写", "字幕", "剪辑", "发布", "分发", "publish"))
-    if proposal_action and has_selected_video and not is_copywriting_request:
-        return {
-            "allowed": True,
-            "category": "confirmed_proposal",
-            "reason": "当前视频的执行操作必须经前端确认后提交。",
-            "message": "",
-        }
-
     for category, intent_words, action_words, message_text in _AGENT_POLICY_RULES:
         if category == "unauthorized_action" and is_copywriting_request:
+            continue
+        if category == "unauthorized_action" and proposal_action and has_selected_video:
             continue
         if _contains_any(lowered, intent_words) and _contains_any(lowered, action_words):
             return {
@@ -119,6 +123,14 @@ def agent_policy_check(message, context=None):
                 "reason": message_text,
                 "message": f"{message_text}我可以提供合规的查询、解释或风险排查建议。",
             }
+
+    if proposal_action and has_selected_video and not is_copywriting_request:
+        return {
+            "allowed": True,
+            "category": "confirmed_proposal",
+            "reason": "当前视频的执行操作必须经前端确认后提交。",
+            "message": "",
+        }
 
     if is_copywriting_request:
         return {
@@ -152,5 +164,31 @@ def sanitize_agent_output(value):
     text = str(value or "")
     for pattern in _AGENT_SECRET_PATTERNS:
         text = pattern.sub("[已隐藏敏感凭证]", text)
-    text = _AGENT_ABSOLUTE_PATH_PATTERN.sub(lambda match: _os.path.basename(match.group(0).replace("\\", "/")) or "[已隐藏本机路径]", text)
+    text = _AGENT_ABSOLUTE_PATH_PATTERN.sub("[已隐藏本机路径]", text)
     return text
+
+
+def sanitize_agent_data(value):
+    """公开参数、输出和异常共用脱敏规则，不改变业务执行时的原始数据。"""
+    if isinstance(value, dict):
+        return {
+            sanitize_agent_output(str(key)): "[已脱敏]" if any(
+                field in str(key).lower().replace("-", "_") for field in _AGENT_SENSITIVE_FIELDS
+            ) else sanitize_agent_data(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [sanitize_agent_data(item) for item in value]
+    return value if value is None or isinstance(value, (bool, int, float)) else sanitize_agent_output(value)
+
+
+def _agent_log_exception(event, exc, **fields):
+    # 保留调用栈的位置和类型，不输出源代码行、局部变量或未经清洗的异常链。
+    frames = _agent_traceback.extract_tb(exc.__traceback__)
+    stack = " -> ".join(f"{_os.path.basename(frame.filename)} : {frame.lineno} : {frame.name}" for frame in frames)
+    details = " | ".join(f"{key} = {sanitize_agent_output(value)}" for key, value in fields.items())
+    backend_logger.error(
+        "%s : error_type = %s | error = %s | traceback = %s%s",
+        event, type(exc).__name__, sanitize_agent_output(exc), sanitize_agent_output(stack),
+        f" | {details}" if details else "",
+    )

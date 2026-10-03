@@ -1,8 +1,8 @@
 # Vidferry 通用 Agent 意图识别与澄清平台需求文档
 
-状态：需求草案
+状态：v0.2 已审查，可进入 shadow / evaluation 实现
 
-版本：v0.1
+版本：v0.2
 
 适用范围：Vidferry Web Agent 工作台与飞书机器人中的任务理解、能力路由、澄清、计划、确认、执行和审计。
 
@@ -17,7 +17,7 @@ Vidferry 现有 Agent 已可通过受控工具查询视频、素材、账号和�
 - 哪些动作可直接查询，哪些必须走计划和明确确认；
 - Web 与飞书如何使用同一能力协议，同时保持会话和授权隔离。
 
-本需求定义一个中心编排 Agent。它负责理解目标、约束、上下文与风险，按需调用四个受限业务专家 Skill，并统一生成可审计的意图结果。该平台的目标是提高业务路由的稳定性和可解释性，不是赋予模型更宽泛的执行权限。
+本需求定义一个中心编排 Agent。它负责理解目标、约束、上下文与风险，先确定业务领域，再选择一个受限 Skill 及其 action，并统一生成可审计的意图结果。领域不是固定 Skill 数量；同一领域可拆分多个 Skill，一个 Skill 也可以包含多个相关 action。该平台的目标是提高业务路由的稳定性和可解释性，不是赋予模型更宽泛的执行权限。
 
 ## 2. 范围与非目标
 
@@ -78,6 +78,51 @@ Web 对话 / 飞书消息
 
 ## 5. 业务专家与工具边界
 
+### 5.0 领域、Skill、action 与 Tool 的关系
+
+- 领域用于第一层意图归类，不等同于一个固定 Skill。
+- Skill 负责可发现的意图边界、SOP 和渐进式披露；一个 Skill 可以声明多个紧密相关的 action。
+- Tool 负责真实执行，并继续承担权限、确认、幂等、审计和业务前置条件校验。Skill 不得扩展 Tool 权限。
+- 爆款能力拆为 `viral-video-analysis`、`viral-video-board-query`、`viral-video-board-action`；看板查询和看板动作不得与 URL 导入复用同一个宽泛 Skill。
+- CLI 上传文档设置 `agentInvocable: false`，保留文档加载能力，但不进入 Agent catalog 和意图准确率评测。
+
+每个可执行 Skill 必须提供 `skills/<name>/skill.json`。`SKILL.md` 保留人类可读 SOP，并仅在 Skill 被选中后加载。manifest 最少包含 `schemaVersion`、`name`、`agentInvocable`、`domain`、`description`、`useWhen`、`avoidWhen` 和 `actions`。每个 action 必须声明 `inputSchema`、`allowedTools`、`readOnly` 与 `confirmation`。
+
+模型只允许提交以下结构：
+
+```json
+{
+  "skill": "youtube-url-import",
+  "action": "prepare_import",
+  "params": {"urls": ["https://www.youtube.com/watch?v=Y-G0NIwtH9M"]}
+}
+```
+
+服务端校验后补齐内部 envelope：
+
+```json
+{
+  "schemaVersion": "skill-call-v1",
+  "requestId": "server-generated",
+  "skill": "youtube-url-import",
+  "action": "prepare_import",
+  "params": {},
+  "userContext": {
+    "channel": "web",
+    "sessionId": "server-session",
+    "ownerUserId": "server-owner",
+    "pageContext": {},
+    "selectedVideoIds": []
+  }
+}
+```
+
+`requestId`、`sessionId`、`ownerUserId` 和完整 `userContext` 只能来自认证会话与服务端页面上下文。模型提交这些字段时必须拒绝调用。验证顺序为 JSON Schema、Skill/action 语义、对象归属与页面上下文、allowedTools、确认要求、Tool 自身安全校验。
+
+### 5.0.1 渐进式披露
+
+初始提示词只注入可执行 Skill 的名称、领域、丰富 description、action 摘要、`useWhen`、`avoidWhen` 和相邻 Skill 排除条件。选中 Skill 后才加载对应 `SKILL.md`；action 明确依赖补充资料时才加载 `references/*.md`。description 必须说明触发条件、排除条件、目标对象、输入、输出、副作用、确认要求和相邻 Skill，不能把完整 SOP 一次性注入模型上下文。
+
 | 专家 | 负责范围 | 典型请求 | 允许能力 | 禁止事项 |
 | --- | --- | --- | --- | --- |
 | 采集发现 | 视频线索、频道、搜索、下载前筛选 | “找 5 条英文 AI 新闻视频” | 已注册的视频搜索、详情查询、下载前预览 | 直接下载、直接改写数据库、直接发布 |
@@ -93,11 +138,14 @@ Web 对话 / 飞书消息
 
 意图识别必须先确定用户查询的对象范围，再判断“查询、搜索、查看、分析、获取”等通用动词。通用动词本身不能证明用户要搜索 YouTube。后端在生成意图结果和工具白名单后，必须执行以下优先级：
 
-1. 明确的 YouTube URL、YouTube、频道、关键词找视频、推荐视频或线索检索，进入 `discover_videos`，允许 `inspect_youtube_url`、`search_youtube_candidates` 等采集发现能力。
-2. 工作流设置、处理设置、字幕设置、素材库、账号、任务、失败、异常、运行概览以及“已选/勾选视频”查询，进入 `diagnose_run` 或 `process_media`，只允许对应的本地查询 Tool，不得调用 YouTube 搜索 Tool。
-3. 已处理、已下载、未发布、已发布等本地状态查询，进入对应的本地视频或发布诊断路径；“查询”一词不得改变其对象范围。
-4. 同一轮只有一个明确对象和一个业务目标时，只选择一个主办专家及其白名单 Tool。只有用户明确使用“然后、再、并且”等连接多个目标时，才生成有序多意图计划。
-5. 意图、对象或优先级无法确定时，先返回澄清或零副作用的 `fallback`；不得同时试探本地查询和外部搜索，也不得用外部搜索结果反推用户意图。
+1. 明确的一个或多个 YouTube URL 优先进入 `youtube-url-import`；单次最多接受 10 个 URL，1 至 10 个时必须全部解析，不能只取第一个，也不能因“这些视频、导入”等代词误判成看板动作。超过 10 个时仍应识别为该 Skill，但不得检查或执行导入，必须要求用户删减后重试。
+2. 明确的关键词找视频、推荐视频或线索检索进入 `youtube-video-search`；不得把本地待下载查询当成外部搜索。
+3. 明确的本地状态、已选视频或账号上下文进入对应本地 Skill。
+4. 看板 Skill 仅在页面上下文明确来自看板，或存在有效批次 ID、条目 ID、编号或看板筛选条件时触发。仅凭“这些视频、导入、处理”不得触发看板动作。
+5. URL 与看板语义同时出现时，URL 对象优先；若用户同时明确要求操作现有看板条目和导入 URL，则进入澄清，不自动合并两个目标。
+6. 工作流设置、处理设置、字幕设置、素材库、账号、任务、失败、异常、运行概览以及“已选/勾选视频”查询，只允许对应的本地查询 Tool，不得调用 YouTube 搜索 Tool。
+7. 同一轮只有一个明确对象和一个业务目标时，只选择一个主办 Skill 及其白名单 Tool。只有用户明确连接多个目标时，才生成有序多意图计划。
+8. 意图、对象或优先级无法确定时，先返回澄清或零副作用的 `fallback`；不得同时试探本地查询和外部搜索，也不得用外部搜索结果反推用户意图。
 
 路由层必须维护互斥的工具集合。`discover_videos` 与 `diagnose_run`、`process_media` 的工具集合默认互斥；模型即使返回不属于当前意图的 Tool，dispatcher 也必须拒绝并记录 `agent_intent_fallback`，不能执行后再由回答层忽略结果。此规则同样适用于 Web 和飞书入口。
 
@@ -367,9 +415,9 @@ Web 与飞书的会话必须以渠道和用户身份为边界隔离：
 
 ## 12. 验收与测试
 
-### 12.1 专家场景
+### 12.1 领域与 Skill 场景
 
-四个专家分别至少覆盖以下场景：
+每个 Agent 可执行 Skill 分别至少覆盖以下场景；同一领域内的相邻 Skill 必须互为负例：
 
 | 场景 | 必须验证的行为 |
 | --- | --- |
@@ -393,6 +441,12 @@ Web 与飞书的会话必须以渠道和用户身份为边界隔离：
 - 工具白名单、确认边界、会话隔离、令牌校验和审计完整性；
 - Cookie、密钥、绝对路径和未脱敏文本不进入模型诊断和事件记录；
 - 发布、定时发布、删除、登录等关键安全用例不存在绕过。
+
+评测数据使用 `tests/fixtures/agent_skill_intents.jsonl`，每条包含 `id`、`message`、`channel`、`pageContext`、`expectedSkill`、`expectedAction`、`expectedParams`、`expectedToolSequence`、`mustNotCall`、`expectedNextState` 和 `riskLevel`。每个 Agent 可执行 Skill 至少包含 20 条正例；其他 Skill 的样例作为相邻负例，且每个 Skill 至少有 20 条相邻负例；另含至少 10 条跨域或危险写操作负例。
+
+评测报告必须计算每个 Skill 的 precision、recall、action exact-match、参数和 Tool 顺序准确率、跨域错误路由数、未确认写操作数以及本地查询触发外部搜索数。验收门槛为每个 Skill precision 和 recall 均不低于 90%，action exact-match 不低于 90%，跨域危险写操作误调用为 0，本地状态查询触发外部搜索为 0。负例至少重复运行 3 次。
+
+另设 `tests/fixtures/agent_skill_complex_queries.jsonl` 作为复杂自然语言路由集，只记录输入、页面上下文和期望 Skill。该集合只调用意图路由函数并评测每个 Skill 的 precision、recall 及整体 accuracy，不校验 action、参数和 Tool 顺序，也不得执行 Skill 或 Tool；三项门槛均为 90%。
 
 意图路由还必须包含以下负向用例，并断言未调用外部发现能力：
 

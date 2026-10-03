@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "publish-management",
+  "agentInvocable": true,
+  "domain": "publish_content",
+  "description": "生成发布准备方案、查询发布任务、准备受控发布提案或创建待发布文案提案。仅在用户询问平台、账号、排期、发布建议、文案或明确发布动作时使用；单纯问‘待发布视频有哪些’必须改用 local-video-status.list_by_status(processed)。",
+  "useWhen": ["生成发布建议或排期", "查询发布任务", "准备发布提案", "创建或改写待发布文案"],
+  "avoidWhen": ["只列出待发布视频", "只查询本地视频状态"],
+  "actions": {
+    "readiness_plan": {"description": "生成只读发布准备方案。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}}, "allowedTools": ["generate_pending_publish_plan"], "readOnly": true, "confirmation": "none"},
+    "list_tasks": {"description": "查询最近发布任务。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}}, "allowedTools": ["list_publish_tasks"], "readOnly": true, "confirmation": "none"},
+    "prepare_publish": {"description": "为当前已选视频准备发布提案。", "inputSchema": {"type": "object", "required": ["action"], "additionalProperties": false, "properties": {"action": {"type": "string", "enum": ["workflow_publish", "publish_now", "publish_scheduled"]}}}, "allowedTools": ["prepare_video_action"], "readOnly": true, "confirmation": "proposal"},
+    "prepare_copywriting": {"description": "为当前上下文或已选视频创建待发布文案提案。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"request": {"type": "string"}}}, "allowedTools": ["prepare_copywriting_proposal"], "readOnly": false, "confirmation": "proposal"}
+  }
+}

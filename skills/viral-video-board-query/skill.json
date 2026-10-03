@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "viral-video-board-query",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读查询当前用户已有的爆款分析看板、批次和条目状态。需要明确看板上下文、批次或条目标识；不创建新分析，不执行导入、下载、处理、发布或删除。",
+  "useWhen": ["页面上下文来自爆款分析看板", "用户查看已有批次或条目状态"],
+  "avoidWhen": ["创建新的爆款分析", "提供 YouTube URL 导入", "执行看板动作"],
+  "actions": {
+    "list": {"description": "列出看板条目。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"status": {"type": "string"}}}, "allowedTools": ["get_viral_analysis_board"], "readOnly": true, "confirmation": "none"},
+    "get": {"description": "读取已有看板条目；条目归属由服务端上下文校验。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"status": {"type": "string"}}}, "allowedTools": ["get_viral_analysis_board"], "readOnly": true, "confirmation": "none"}
+  }
+}

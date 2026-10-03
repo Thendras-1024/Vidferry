@@ -300,9 +300,11 @@ def _completion_with_json_mode(base_url, api_key, timeout, payload, model=""):
         raise _classify_url_error(exc, model) from exc
 
 
-def _structured_request_options(base_url, profile):
+def _structured_request_options(base_url, profile, disable_thinking=None):
     provider = (profile or {}).get("provider") or "auto"
-    options = provider_optional_fields(provider, disable_thinking=(profile or {}).get("thinkingRequested", True), structured=True)
+    if disable_thinking is None:
+        disable_thinking = (profile or {}).get("thinkingRequested", True)
+    options = provider_optional_fields(provider, disable_thinking=bool(disable_thinking), structured=True)
     for key in (profile or {}).get("removedOptionalFields") or []:
         options.pop(key, None)
     return options
@@ -345,7 +347,7 @@ def _emit_usage_telemetry(telemetry, payload):
         logging.exception("LLM 用量遥测写入失败 contract = %s", payload.get("operation") or "")
 
 
-def call_json_contract(*, messages, contract_id, validator, model, api_key, base_url, timeout, temperature, max_tokens, prompt_version, telemetry=None, soft_validator=None, retry_max_tokens=None, profile_channel="text", max_attempts=2):
+def call_json_contract(*, messages, contract_id, validator, model, api_key, base_url, timeout, temperature, max_tokens, prompt_version, telemetry=None, soft_validator=None, retry_max_tokens=None, profile_channel="text", max_attempts=2, disable_thinking=None):
     """调用模型并按 max_attempts 处理契约错误重试。"""
     if not api_key or not base_url or not model:
         raise RuntimeError("模型 API Key、Base URL 或模型名称未配置。")
@@ -366,7 +368,7 @@ def call_json_contract(*, messages, contract_id, validator, model, api_key, base
             "temperature": temperature,
             "max_tokens": int(attempt_max_tokens),
         }
-        payload.update(_structured_request_options(base_url, profile))
+        payload.update(_structured_request_options(base_url, profile, disable_thinking))
         attempt_started_at = time.time()
         try:
             data = _completion_with_json_mode(base_url, api_key, timeout, payload, model)
@@ -390,12 +392,11 @@ def call_json_contract(*, messages, contract_id, validator, model, api_key, base
         last_finish_reason = _choice.get("finish_reason")
         if not last_raw.strip():
             logging.warning(
-                "LLM 返回空 content contract=%s model=%s finish_reason=%s message_keys=%s reasoning_head=%r usage=%s",
+                "LLM 返回空 content contract=%s model=%s finish_reason=%s message_keys=%s usage=%s",
                 contract_id,
                 payload.get("model"),
                 last_finish_reason,
                 list(_message.keys()),
-                str(_message.get("reasoning_content") or "")[:300],
                 data.get("usage"),
             )
         parsed = None
@@ -828,12 +829,41 @@ def validate_guard_result(value, with_suggested_edits=True):
     return result
 
 
-def validate_agent_action(value, tool_names):
+def validate_agent_action(value, tool_names, skill_names=None):
     if not isinstance(value, dict):
         _fail(["action 必须是对象"])
     action_type = str(value.get("type") or "").strip().lower()
     violations = []
-    if action_type == "tool":
+    if action_type == "select_skill":
+        _fixed_fields(value, {"type", "skill", "publicMessage"}, "action", violations)
+        skill = str(value.get("skill") or "").strip()
+        if skill not in set(skill_names or []):
+            violations.append("skill 不在白名单中")
+        public_message = _chinese_text(value.get("publicMessage"), "publicMessage", violations, validate_text=False)
+        if len(public_message) > 300:
+            violations.append("publicMessage 不能超过 300 个字符")
+        if re.search(r"(?:reasoning_content|思维链|隐藏提示|系统提示|cookie|token|api[ _-]?key|password|密码)", public_message, re.I):
+            violations.append("publicMessage 包含不可公开内容")
+        result = {"type": "select_skill", "skill": skill, "publicMessage": public_message}
+    elif action_type == "run_skill_action":
+        _fixed_fields(value, {"type", "skill", "action", "params", "publicMessage"}, "action", violations)
+        skill = str(value.get("skill") or "").strip()
+        if skill not in set(skill_names or []):
+            violations.append("skill 不在白名单中")
+        action = str(value.get("action") or "").strip()
+        if not action:
+            violations.append("action 不能为空")
+        params = value.get("params")
+        if not isinstance(params, dict):
+            violations.append("params 必须是对象")
+            params = {}
+        public_message = _chinese_text(value.get("publicMessage"), "publicMessage", violations, validate_text=False)
+        if len(public_message) > 300:
+            violations.append("publicMessage 不能超过 300 个字符")
+        if re.search(r"(?:reasoning_content|思维链|隐藏提示|系统提示|cookie|token|api[ _-]?key|password|密码)", public_message, re.I):
+            violations.append("publicMessage 包含不可公开内容")
+        result = {"type": "run_skill_action", "skill": skill, "action": action, "params": params, "publicMessage": public_message}
+    elif action_type == "tool":
         _fixed_fields(value, {"type", "tool", "args"}, "action", violations)
         tool = str(value.get("tool") or "").strip()
         if tool not in set(tool_names):
@@ -843,14 +873,31 @@ def validate_agent_action(value, tool_names):
             violations.append("args 必须是对象")
             args = {}
         result = {"type": "tool", "tool": tool, "args": args}
+    elif action_type == "skill":
+        _fixed_fields(value, {"type", "skill", "action", "params"}, "action", violations)
+        skill = str(value.get("skill") or "").strip()
+        if skill not in set(skill_names or []):
+            violations.append("skill 不在白名单中")
+        action = str(value.get("action") or "").strip()
+        if not action:
+            violations.append("action 不能为空")
+        params = value.get("params")
+        if not isinstance(params, dict):
+            violations.append("params 必须是对象")
+            params = {}
+        result = {"type": "skill", "skill": skill, "action": action, "params": params}
     elif action_type == "final":
-        _fixed_fields(value, {"type", "answer"}, "action", violations)
+        _fixed_fields(value, {"type", "answer", "needsInput"}, "action", violations)
         result = {"type": "final", "answer": _chinese_text(value.get("answer"), "answer", violations)}
+        if 'needsInput' in value:
+            if not isinstance(value['needsInput'], bool):
+                violations.append('needsInput 必须是布尔值')
+            result['needsInput'] = value['needsInput'] is True
     elif action_type == "refuse":
         _fixed_fields(value, {"type", "reason"}, "action", violations)
         result = {"type": "refuse", "reason": _chinese_text(value.get("reason"), "reason", violations)}
     else:
-        violations.append("type 必须为 tool、final 或 refuse")
+        violations.append("type 必须为 select_skill、run_skill_action、skill、tool、final 或 refuse")
         result = {"type": action_type}
     _fail(violations)
     return result

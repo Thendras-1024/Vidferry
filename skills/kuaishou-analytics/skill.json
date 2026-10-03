@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "kuaishou-analytics",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读分析当前用户自己的快手作品指标、账号时间范围表现和用户明确选择作品后的评论样本。首版仅支持快手，不登录、不发布、不读取凭据；评论 action 必须带显式确认。",
+  "useWhen": ["查询快手发布作品指标", "比较一个快手账号的作品表现", "明确选择作品并要求评论分析"],
+  "avoidWhen": ["多平台聚合", "登录、发布或修改账号", "未选择具体作品却要求评论"],
+  "actions": {
+    "metrics": {"description": "读取单条快手发布记录指标。", "inputSchema": {"type": "object", "required": ["platform", "publishRecordId"], "additionalProperties": false, "properties": {"platform": {"type": "string", "enum": ["kuaishou"]}, "publishRecordId": {"type": "integer"}, "accountId": {"type": "integer"}, "platformWorkId": {"type": "string"}}}, "allowedTools": ["get_published_video_metrics"], "readOnly": true, "confirmation": "none"},
+    "list_videos": {"description": "按账号和日期范围比较快手作品。", "inputSchema": {"type": "object", "required": ["platform", "accountId"], "additionalProperties": false, "properties": {"platform": {"type": "string", "enum": ["kuaishou"]}, "accountId": {"type": "integer"}, "fromDate": {"type": "string"}, "toDate": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}}, "allowedTools": ["list_account_video_metrics"], "readOnly": true, "confirmation": "none"},
+    "comments": {"description": "读取明确选择作品的评论样本。", "inputSchema": {"type": "object", "required": ["platform", "publishRecordId", "userConfirmed"], "additionalProperties": false, "properties": {"platform": {"type": "string", "enum": ["kuaishou"]}, "publishRecordId": {"type": "integer"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}, "userConfirmed": {"type": "boolean", "enum": [true]}}}, "allowedTools": ["get_published_video_comments"], "readOnly": true, "confirmation": "confirm"}
+  }
+}

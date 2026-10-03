@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "viral-video-analysis",
+  "agentInvocable": true,
+  "domain": "discover_videos",
+  "description": "按主题创建新的 YouTube 爆款视频分析批次并写入分析看板。仅用于新分析；查看已有看板使用 viral-video-board-query，导入、下载或处理看板条目使用 viral-video-board-action。",
+  "useWhen": ["明确要求找爆款、热门视频并分析", "提供分析主题和可选深度模式"],
+  "avoidWhen": ["查看已有分析批次", "操作已有看板条目", "普通关键词搜索"],
+  "actions": {
+    "start": {
+      "description": "创建并启动新的爆款分析批次。",
+      "inputSchema": {"type": "object", "required": ["keyword"], "additionalProperties": false, "properties": {"keyword": {"type": "string"}, "requestText": {"type": "string"}, "analysisMode": {"type": "string", "enum": ["metadata_only", "deep"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}, "language": {"type": "string"}}},
+      "allowedTools": ["start_viral_video_analysis"],
+      "readOnly": false,
+      "confirmation": "confirm"
+    }
+  }
+}

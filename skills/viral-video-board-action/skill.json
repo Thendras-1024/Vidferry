@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "viral-video-board-action",
+  "agentInvocable": true,
+  "domain": "process_media",
+  "description": "对当前用户爆款分析看板中明确选定的条目执行导入、下载、处理或其受控组合。必须具有看板页面上下文或有效条目 ID；不接受 YouTube URL 作为看板条目，不允许发布、定时发布或删除。",
+  "useWhen": ["页面上下文来自爆款分析看板", "存在当前用户有效条目 ID", "用户明确要求导入、下载或处理"],
+  "avoidWhen": ["消息包含待导入的 YouTube URL", "没有看板上下文或条目 ID", "发布、定时发布或删除"],
+  "actions": {
+    "import": {"description": "导入已选看板条目。", "inputSchema": {"type": "object", "required": ["itemIds"], "additionalProperties": false, "properties": {"itemIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}, "allowedTools": ["execute_viral_analysis_action"], "readOnly": false, "confirmation": "confirm"},
+    "download": {"description": "下载已选看板条目。", "inputSchema": {"type": "object", "required": ["itemIds"], "additionalProperties": false, "properties": {"itemIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}, "allowedTools": ["execute_viral_analysis_action"], "readOnly": false, "confirmation": "confirm"},
+    "process": {"description": "处理已选看板条目。", "inputSchema": {"type": "object", "required": ["itemIds"], "additionalProperties": false, "properties": {"itemIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}, "allowedTools": ["execute_viral_analysis_action"], "readOnly": false, "confirmation": "confirm"},
+    "import_download": {"description": "导入并下载已选看板条目。", "inputSchema": {"type": "object", "required": ["itemIds"], "additionalProperties": false, "properties": {"itemIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}, "allowedTools": ["execute_viral_analysis_action"], "readOnly": false, "confirmation": "confirm"},
+    "import_download_process": {"description": "导入、下载并处理已选看板条目。", "inputSchema": {"type": "object", "required": ["itemIds"], "additionalProperties": false, "properties": {"itemIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}, "allowedTools": ["execute_viral_analysis_action"], "readOnly": false, "confirmation": "confirm"}
+  }
+}

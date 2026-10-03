@@ -119,6 +119,7 @@ def test_account_metrics_fetches_the_requested_range_when_one_snapshot_is_cached
 
 def test_publish_center_metrics_context_runs_the_deterministic_tool_path(monkeypatch):
     backend = create_backend_module()
+    backend.AGENT_SKILL_ROUTING_MODE = "shadow"
     calls = []
 
     def fake_run(name, args, session_id=""):
@@ -278,6 +279,7 @@ def test_record_binding_reuses_the_matched_work_in_the_same_request(monkeypatch)
 
 def test_react_loop_requires_skill_before_analytics(monkeypatch):
     backend = create_backend_module()
+    backend.AGENT_SKILL_ROUTING_MODE = "shadow"
     actions = iter([
         {"type": "tool", "tool": "get_published_video_metrics", "args": {"platform": "kuaishou", "publishRecordId": 9}},
         {"type": "tool", "tool": "load_skill", "args": {"name": "kuaishou-analytics"}},

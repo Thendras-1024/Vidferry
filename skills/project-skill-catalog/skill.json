@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "project-skill-catalog",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "列出 Agent 当前可执行的 Skill 名称、领域、丰富描述和 action 摘要。仅用于询问技能清单或能力边界，不加载所有正文，不包含 CLI-only Skill，也不授予任何额外工具权限。",
+  "useWhen": ["询问有哪些 Skill 或支持什么能力", "询问某个 Agent Skill 是否存在"],
+  "avoidWhen": ["用户已给出明确业务任务", "询问 CLI 上传文档"],
+  "actions": {
+    "list": {
+      "description": "读取公开的 Agent Skill 目录。",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}},
+      "allowedTools": ["list_project_skills"],
+      "readOnly": true,
+      "confirmation": "none"
+    }
+  }
+}

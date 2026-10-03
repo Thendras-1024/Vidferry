@@ -75,7 +75,8 @@ MULTIMODAL_LLM_MODEL=qwen-vl-max
 | `SUBTITLE_LLM_REVIEW_ENABLED` | `true` | 是否在初译后执行字幕 LLM 修订。 |
 | `SUBTITLE_REVIEW_BATCH_MAX_CHARS` / `SUBTITLE_REVIEW_CONCURRENCY` / `SUBTITLE_REVIEW_MAX_TOKENS` | `800` / `4` / `4000` | 可选字幕修订批量控制。 |
 | `TRANSLATION_BATCH_MAX_CHARS` / `TRANSLATION_REQUEST_TIMEOUT` / `TRANSLATION_FALLBACK_LINE_LIMIT` | `1200` / `10` / `5` | 可选翻译批量、请求超时与回退行数控制。 |
-| `AGENT_LLM_ENABLE_THINKING` | `true` | Agent 复用文本模型时是否保留推理。 |
+| `AGENT_LLM_ENABLE_THINKING` | `true` | 是否为实际使用两个及以上 Skill 的最终复杂汇总开启推理；Skill 选择和普通 action 决策始终关闭推理。 |
+| `AGENT_SKILL_ROUTING_MODE` | `primary` | `primary` 使用 Skill-first 主控；`shadow` 保留旧路由用于对照评测。 |
 | `AGENT_OUTPUT_MAX_TOKENS` | `65536` | Agent 输出上限。 |
 | `AGENT_CONTEXT_MODEL_WINDOW_TOKENS` | `1000000` | Agent 模型上下文窗口预算。 |
 | `AGENT_CONTEXT_COMPACTION_TRIGGER_TOKENS` / `AGENT_CONTEXT_COMPACTION_RECOVERY_TOKENS` | `850000` / `650000` | Agent 对话压缩触发与恢复阈值。 |

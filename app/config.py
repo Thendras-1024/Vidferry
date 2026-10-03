@@ -210,6 +210,9 @@ def _env_float_list(name, default, minimum=None, maximum=None):
 AGENT_ENABLED = _env_bool("AGENT_ENABLED", True)
 # 新意图编排只增加可选结果字段；关闭时继续使用既有规则与 ReAct 响应。
 AGENT_INTENT_ORCHESTRATION_ENABLED = _env_bool("AGENT_INTENT_ORCHESTRATION_ENABLED", False)
+AGENT_SKILL_ROUTING_MODE = _env_text("AGENT_SKILL_ROUTING_MODE", "primary").lower()
+if AGENT_SKILL_ROUTING_MODE not in {"shadow", "primary"}:
+    AGENT_SKILL_ROUTING_MODE = "primary"
 LANGFUSE_ENABLED = _env_bool("LANGFUSE_ENABLED", False)
 LANGFUSE_HOST = _env_text("LANGFUSE_HOST", "http://127.0.0.1:3300").rstrip("/")
 LANGFUSE_PUBLIC_KEY = _env_text("LANGFUSE_PUBLIC_KEY")

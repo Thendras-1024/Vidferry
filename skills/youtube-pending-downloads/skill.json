@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "youtube-pending-downloads",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "查询当前用户已经导入到本地线索列表但尚未下载的视频。适用于待下载、未下载、下载队列和下载清单；只读且不搜索外部 YouTube，不用于新 URL 导入或启动下载。",
+  "useWhen": ["询问待下载、未下载、下载队列或下载清单", "对象是已导入的本地视频"],
+  "avoidWhen": ["搜索新的 YouTube 候选", "提供 URL 要求导入", "明确要求立即下载"],
+  "actions": {
+    "list": {
+      "description": "列出当前用户的待下载视频。",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}},
+      "allowedTools": ["list_pending_download_videos"],
+      "readOnly": true,
+      "confirmation": "none"
+    }
+  }
+}

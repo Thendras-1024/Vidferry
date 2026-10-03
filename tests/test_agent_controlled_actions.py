@@ -628,7 +628,9 @@ def test_agent_execution_proposal_includes_editable_processing_defaults(monkeypa
     monkeypatch.setattr(backend, "agent_telemetry_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(backend, "agent_telemetry_link_current", lambda **_kwargs: None)
 
-    proposal = backend._create_agent_execution_proposal("session-1", "处理所选视频", {})
+    proposal = backend._create_agent_execution_proposal("session-1", "处理所选视频", {}, prepared={
+        "action": "process", "videoIds": ["AbCdEf12345"], "requiresConfirmation": True,
+    })
 
     assert proposal["requiresProcessingOptions"] is True
     assert proposal["processingOptions"]["processVersion"] == "editing_v1"

@@ -4,7 +4,9 @@ from app.backend.runtime import create_backend_module
 
 
 def _backend():
-    return create_backend_module("test_agent_video_leads_backend")
+    backend = create_backend_module("test_agent_video_leads_backend")
+    backend.AGENT_SKILL_ROUTING_MODE = "shadow"
+    return backend
 
 
 def test_selected_video_leads_returns_details_and_truncation(monkeypatch):

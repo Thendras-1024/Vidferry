@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "material-library",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读查询当前用户素材库中的素材记录、来源和处理状态。适用于素材库清单或关键词查找；不用于本地视频状态、发布计划或外部视频搜索。",
+  "useWhen": ["查询素材库", "按关键词查找素材"],
+  "avoidWhen": ["查询视频处理状态", "生成发布计划"],
+  "actions": {"list": {"description": "查询素材库记录。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"keyword": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}}, "allowedTools": ["list_material_records"], "readOnly": true, "confirmation": "none"}}
+}

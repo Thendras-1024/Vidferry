@@ -1,0 +1,1 @@
+{"schemaVersion":"skill-manifest-v1","name":"xiaohongshu-upload","agentInvocable":false,"domain":"cli","description":"小红书 CLI 上传与登录文档，不进入 Web Agent Skill catalog。","useWhen":[],"avoidWhen":[],"actions":{}}

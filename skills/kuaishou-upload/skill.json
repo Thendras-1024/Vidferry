@@ -1,0 +1,1 @@
+{"schemaVersion":"skill-manifest-v1","name":"kuaishou-upload","agentInvocable":false,"domain":"cli","description":"快手 CLI 上传与登录文档，不进入 Web Agent Skill catalog。","useWhen":[],"avoidWhen":[],"actions":{}}

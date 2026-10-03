@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "youtube-video-search",
+  "agentInvocable": true,
+  "domain": "discover_videos",
+  "description": "按明确主题或关键词搜索新的 YouTube 视频候选，可限制时间、播放量、时长和数量。仅返回候选，不导入、不下载。消息中已有 URL 时应使用 youtube-url-import；查询本地待下载列表时应使用 youtube-pending-downloads。",
+  "useWhen": ["用户明确说搜索、查找或推荐 YouTube 视频", "存在主题关键词和可选筛选条件"],
+  "avoidWhen": ["消息包含明确 YouTube URL", "用户询问本地待下载或已选视频"],
+  "actions": {
+    "search": {
+      "description": "搜索新的 YouTube 候选视频。",
+      "inputSchema": {"type": "object", "required": ["query"], "additionalProperties": false, "properties": {"query": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}, "publishedAfter": {"type": "string"}, "publishedBefore": {"type": "string"}, "minViews": {"type": "integer", "minimum": 0}, "maxViews": {"type": "integer", "minimum": 0}, "minDurationSeconds": {"type": "integer", "minimum": 0}, "maxDurationSeconds": {"type": "integer", "minimum": 0}}},
+      "allowedTools": ["search_youtube_candidates"],
+      "readOnly": true,
+      "confirmation": "none"
+    }
+  }
+}

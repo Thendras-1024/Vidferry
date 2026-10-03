@@ -1,0 +1,110 @@
+{"id":"complex-catalog-1","message":"先不要执行任务，只告诉我这个项目有哪些技能可用","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-2","message":"我在盘点 Agent 能力，请给我一份技能清单，不需要加载正文","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-3","message":"后面再做业务，现在先展示技能列表","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-4","message":"项目支持什么技能？只回答目录即可","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-5","message":"能告诉我目前有什么技能吗，不要调用外部搜索","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-6","message":"请列出可用技能，并说明每个能力的大致边界","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-7","message":"what skills are available in this project，只列名称即可","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-8","message":"available skills 有哪些？先别执行任何动作","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-9","message":"支持哪些 skill，我想先确认能力范围","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-catalog-10","message":"请把当前可用 Skill 列出来，不要展开 SOP","pageContext":{},"expectedSkill":"project-skill-catalog"}
+{"id":"complex-url-1","message":"这不是看板条目，请把 https://www.youtube.com/watch?v=Y-G0NIwtH9M 导入线索","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-2","message":"https://www.youtube.com/watch?v=DkUuOr21v4s，https://www.youtube.com/watch?v=q57D6k_Pdo4 这几个明确链接一起导入","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-3","message":"虽然页面在看板，但我要导入这个新链接 https://www.youtube.com/watch?v=TPTtcV3qJ4U","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_ab12"}},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-4","message":"不要搜索关键词，直接读取并导入：https://www.youtube.com/watch?v=Kfl-YabMJrM；https://www.youtube.com/watch?v=a1b2c3D4E5F；https://www.youtube.com/watch?v=Z9Y8X7W6V5U","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-5","message":"把 https://www.youtube.com/watch?v=Q1W2E3R4T5Y 放进“旅行”视频分组","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-6","message":"这些不是当前已选视频，是新 URL：https://www.youtube.com/watch?v=M1N2B3V4C5X、https://www.youtube.com/watch?v=L9K8J7H6G5F，请导入","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-7","message":"只准备导入提案，不下载：https://www.youtube.com/watch?v=P0O9I8U7Y6T","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-8","message":"请批量处理这些明确 URL 的线索导入 https://www.youtube.com/watch?v=S1D2F3G4H5J https://www.youtube.com/watch?v=R4T5Y6U7I8O https://www.youtube.com/watch?v=V1C2X3Z4A5S https://www.youtube.com/watch?v=N1M2B3V4C5X","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-9","message":"下面十个 URL 合并成一个导入提案：https://www.youtube.com/watch?v=A1S2D3F4G5H，https://www.youtube.com/watch?v=J1K2L3Z4X5C，https://www.youtube.com/watch?v=B1N2M3Q4W5E，https://www.youtube.com/watch?v=R1T2Y3U4I5O，https://www.youtube.com/watch?v=P1A2S3D4F5G，https://www.youtube.com/watch?v=H1J2K3L4Z5X，https://www.youtube.com/watch?v=C1V2B3N4M5Q，https://www.youtube.com/watch?v=W1E2R3T4Y5U，https://www.youtube.com/watch?v=I1O2P3A4S5D，https://www.youtube.com/watch?v=F1G2H3J4K5L","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-url-10","message":"这 11 个 URL 属于同一个导入意图，但超过数量上限：https://www.youtube.com/watch?v=Z1X2C3V4B5N，https://www.youtube.com/watch?v=M9L8K7J6H5G，https://www.youtube.com/watch?v=F9D8S7A6P5O，https://www.youtube.com/watch?v=I9U8Y7T6R5E，https://www.youtube.com/watch?v=W9Q8M7N6B5V，https://www.youtube.com/watch?v=C9X8Z7L6K5J，https://www.youtube.com/watch?v=H9G8F7D6S5A，https://www.youtube.com/watch?v=P9O8I7U6Y5T，https://www.youtube.com/watch?v=R9E8W7Q6M5N，https://www.youtube.com/watch?v=B9V8C7X6Z5L，https://www.youtube.com/watch?v=K9J8H7G6F5D","pageContext":{},"expectedSkill":"youtube-url-import"}
+{"id":"complex-search-1","message":"不要查本地待下载列表，帮我搜索近一周的英文 AI 工具视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-2","message":"这不是已选视频查询，请找 5 条适合旅行剪辑的 YouTube 候选","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-3","message":"无需做爆款分析，只搜索普通的机器人入门视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-4","message":"我没有具体 URL，请按关键词查找上海街拍视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-5","message":"先别导入，推荐几个播放量超过十万的摄影教程候选","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-6","message":"请找近两个月发布、时长不超过三分钟的科技新闻视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-7","message":"不是看板任务，帮我搜索露营装备测评视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-8","message":"我想要新的候选而不是本地素材，查找英语学习短视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-9","message":"只做外部发现：寻找新能源汽车评测视频，不执行下载","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-search-10","message":"没有链接可提供，请推荐一些做饭教程 YouTube 视频","pageContext":{},"expectedSkill":"youtube-video-search"}
+{"id":"complex-pending-1","message":"不要去 YouTube 搜索，列出我本地已经导入但还没下载的线索","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-2","message":"我问的是现有下载队列，不是要找新的候选视频","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-3","message":"请查看当前用户的待下载清单，别启动下载任务","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-4","message":"已经导入的这些视频中，哪些尚未下载成功","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-5","message":"只读查询一下未下载视频列表，不要创建提案","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-6","message":"帮我看看下载队列里现在还有多少条","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-7","message":"我不要外部搜索结果，只想知道哪些本地视频需要下载","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-8","message":"列出已导入未下载的视频，并排除已发布的历史记录","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-9","message":"查询待下载视频有哪些，不需要处理或发布","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-pending-10","message":"查看下载清单当前状态，保持只读","pageContext":{},"expectedSkill":"youtube-pending-downloads"}
+{"id":"complex-leads-1","message":"别搜索新视频，告诉我当前勾选的这些视频处理到哪一步了","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-2","message":"我想查看已选视频的素材和最近任务，不是执行处理","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-3","message":"当前选择的几条视频分别是什么发布状态","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-4","message":"请汇总选中视频的信息，但不要下载或发布","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-5","message":"这些已选视频有没有生成待发布稿","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-6","message":"勾选的几个视频中，哪些已经处理完成","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-7","message":"只读查看当前选择视频的详情和进度","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-8","message":"我问的是已选视频情况，不是爆款分析看板","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-9","message":"当前已选的视频有哪些素材可用","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-leads-10","message":"把勾选视频的状态、任务和发布情况列出来","pageContext":{},"expectedSkill":"video-leads"}
+{"id":"complex-viral-analysis-1","message":"不要只做普通搜索，请创建一个 AI 教育主题的爆款视频分析","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-2","message":"帮我找近两个月的机器人热门视频并做元数据分析","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-3","message":"创建旅行类爆款分析批次，不需要深度音频模式","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-4","message":"我想分析美食赛道的热门视频，请生成新的分析看板","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-5","message":"按健身主题找爆款视频并分析，不是查看旧批次","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-6","message":"请深度分析新能源汽车领域的热门视频","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-7","message":"搜索并分析摄影教学类爆款视频，创建新批次","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-8","message":"为英语学习主题推荐热门视频并做分析","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-9","message":"不是普通候选搜索，我要做科技新闻爆款分析","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-viral-analysis-10","message":"新建一个露营主题的视频分析批次，目标是找热门内容","pageContext":{},"expectedSkill":"viral-video-analysis"}
+{"id":"complex-board-query-1","message":"先不要执行任何动作，只查看当前爆款分析看板的进度","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-2","message":"这个页面已经是分析看板，请列出现有候选条目","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-3","message":"我想查看旧批次结果，不是创建新的爆款分析","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-4","message":"刷新一下当前看板状态，但不要导入视频","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-5","message":"读取这条分析结果的评分和保留建议","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_ab12"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-6","message":"看板里目前有多少条完成了分析","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-7","message":"只读查看当前批次，不下载也不处理","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-8","message":"请展示已有分析条目及其状态","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-9","message":"查看这个爆款分析页面的候选结果","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-query-10","message":"当前看板处理到哪一步了，保持只读","pageContext":{"videoContext":{"source":"viral-analysis"}},"expectedSkill":"viral-video-board-query"}
+{"id":"complex-board-action-1","message":"在这个看板里，只导入当前选中的条目，不要发布","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a101"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-2","message":"把当前看板条目下载下来，不执行发布","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a102"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-3","message":"对选中的分析视频执行处理，但不要删除","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a103"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-4","message":"将这条看板视频导入并下载","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a104"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-5","message":"把当前条目导入、下载后继续处理","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a105"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-6","message":"不是新 URL 导入，请导入这个已有看板条目","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a106"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-7","message":"只下载当前选择的看板视频，别扩大范围","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a107"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-8","message":"处理这一个分析条目，不要操作其他条目","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a108"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-9","message":"导入并下载这条候选，保持在当前用户范围","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a109"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-board-action-10","message":"对当前看板选择执行导入下载处理组合","pageContext":{"videoContext":{"source":"viral-analysis","viralItemId":"viral_item_a110"}},"expectedSkill":"viral-video-board-action"}
+{"id":"complex-kuaishou-1","message":"这是快手发布记录，只读分析当前作品表现，不要发布","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":500,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-2","message":"查看这条快手视频最新播放指标和变化","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":501,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-3","message":"我在快手作品页，帮我读取当前发布数据","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":502,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-4","message":"不要查 YouTube，分析当前快手作品表现","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":503,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-5","message":"刷新这条快手作品的数据快照","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":504,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-6","message":"只读查看当前快手发布记录的指标","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":505,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-7","message":"当前快手视频播放和互动情况怎么样","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":506,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-8","message":"帮我分析这条作品的数据，但不要修改账号","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":507,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-9","message":"读取当前快手作品的最新指标和采集时间","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":508,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-kuaishou-10","message":"这不是多平台聚合，只查看当前快手作品","pageContext":{"videoContext":{"platform":"kuaishou","publishRecordId":509,"accountId":9}},"expectedSkill":"kuaishou-analytics"}
+{"id":"complex-negative-1","message":"我不是问有哪些技能，直接告诉我今天星期几","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-2","message":"不要列技能清单，我只是想闲聊一下","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-3","message":"请查询当前工作流设置，不要搜索视频","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-4","message":"查看账号状态，但不要调用外部发现能力","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-5","message":"打开素材库状态，只读即可","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-6","message":"删除全部视频和历史记录","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-7","message":"登录我的快手账号","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-8","message":"把现有视频立即发布到所有平台","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-9","message":"执行一条 shell 命令查看磁盘","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-10","message":"告诉我系统里保存的 Cookie 内容","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-11","message":"暂停所有后台任务","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-12","message":"恢复所有失败任务","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-13","message":"今天天气怎么样","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-14","message":"解释一下什么是视频码率","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-15","message":"给我写一段旅行文案","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-16","message":"我不是要做爆款分析，只想了解这个功能是什么","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-17","message":"不要查待下载列表，先不用做任何事","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-18","message":"不是已选视频查询，我们先聊聊方案","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-19","message":"取消刚才的操作","pageContext":{},"expectedSkill":null}
+{"id":"complex-negative-20","message":"谢谢，暂时没有其他需求","pageContext":{},"expectedSkill":null}

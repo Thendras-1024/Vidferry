@@ -121,8 +121,8 @@ def renew_agent_session_lease(session_id):
         return True
     with _db_connect() as conn:
         cursor = conn.execute(
-            "UPDATE agent_session_locks SET expires_at = %s WHERE session_id = %s AND owner_id = %s",
-            (_time.time() + _AGENT_SESSION_LOCK_LEASE_SECONDS, key, owner_id),
+            "UPDATE agent_session_locks SET expires_at = %s WHERE session_id = %s AND owner_id = %s AND expires_at > %s",
+            (_time.time() + _AGENT_SESSION_LOCK_LEASE_SECONDS, key, owner_id, _time.time()),
         )
         conn.commit()
     return cursor.rowcount == 1
@@ -150,9 +150,24 @@ def agent_session_guard(session_id):
 
         owner_id = None if key.startswith("new_session_lock_") else _acquire_agent_session_lease(key)
         active[key] = (owner_id, 1)
+        stop = _threading.Event()
+        def heartbeat():
+            while not stop.wait(20):
+                try:
+                    with _db_connect() as conn:
+                        changed = conn.execute('UPDATE agent_session_locks SET expires_at = %s WHERE session_id = %s AND owner_id = %s AND expires_at > %s',
+                                               (_time.time() + _AGENT_SESSION_LOCK_LEASE_SECONDS, key, owner_id, _time.time())).rowcount
+                    if changed != 1:
+                        return
+                except Exception:
+                    _logging.warning('agent session lease renewal failed : session_id = %s | error_type = storage', key)
+                    return
+        if owner_id:
+            _threading.Thread(target=heartbeat, daemon=True, name='agent-session-lease').start()
         try:
             yield
         finally:
+            stop.set()
             active.pop(key, None)
             _release_agent_session_lease(key, owner_id)
 

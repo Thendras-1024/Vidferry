@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "workflow-diagnostics",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读查询视频处理工作流设置、最近失败或异常任务，以及 Agent 运行概览。适用于排查失败原因和查看配置；不保存设置、不重启服务、不执行任务。",
+  "useWhen": ["查询工作流设置", "排查失败任务", "查看 Agent 运行统计"],
+  "avoidWhen": ["修改设置", "重启服务", "执行视频处理"],
+  "actions": {
+    "settings": {"description": "读取工作流设置。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {}}, "allowedTools": ["get_workflow_settings"], "readOnly": true, "confirmation": "none"},
+    "failed_jobs": {"description": "读取最近失败或异常任务。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}}, "allowedTools": ["list_failed_jobs"], "readOnly": true, "confirmation": "none"},
+    "agent_overview": {"description": "读取 Agent 运行概览。", "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20}}}, "allowedTools": ["get_agent_run_overview"], "readOnly": true, "confirmation": "none"}
+  }
+}
