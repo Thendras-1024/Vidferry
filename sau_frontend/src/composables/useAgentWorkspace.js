@@ -4,6 +4,7 @@ import { agentApi } from '@/api/agent'
 import { youtubeApi } from '@/api/youtube'
 import { mergeAndSortAgentSessions } from '@/utils/agentSessions'
 import { createAgentTypewriter } from '@/utils/agentTypewriter'
+import { findAgentProcessBlock, upsertAgentProcessBlock } from '@/utils/agentProcessBlocks'
 import { clearUserWorkspaceStorage, removeLegacyWorkspaceStorage, userWorkspaceStorageKey } from '@/utils/userWorkspaceStorage'
 
 const AGENT_MESSAGE_PAGE_SIZE = 12
@@ -360,6 +361,8 @@ export function useAgentWorkspace({ route, router }) {
       executionResult: executionConfirmed ? (executionProposal.resultMessage || '该确认已完成。') : '',
       copywritingProposal,
       taskPlan: message.context?.taskPlan || null,
+      processBlocks: message.context?.processBlocks || [],
+      durationMs: Number(message.context?.durationMs || 0),
       taskPlanVisible: false,
       isStreaming: false,
       isTyping: false,
@@ -542,7 +545,7 @@ export function useAgentWorkspace({ route, router }) {
     else delete context.videoContext
     agentRetryContext.value = null
     pushAgentMessage('user', message, { context })
-    const responseMessage = pushAgentMessage('assistant', '', { thinking: true, isStreaming: true, isTyping: false, taskPlanVisible: true, statusMessage: '正在理解你的问题', retryMessage: message })
+    const responseMessage = pushAgentMessage('assistant', '', { thinking: true, isStreaming: true, isTyping: false, processBlocks: [], durationMs: 0, startedAt: Date.now(), taskPlanVisible: true, statusMessage: '正在理解你的问题', retryMessage: message })
     agentLoading.value = true
     let hasResult = false
     let resultPromise = null
@@ -551,6 +554,23 @@ export function useAgentWorkspace({ route, router }) {
         if (type === 'status') responseMessage.statusMessage = payload.message || '正在思考'
         if (type === 'task_plan') { responseMessage.taskPlan = payload.plan || null; responseMessage.taskPlanVisible = true }
         if (type === 'context_compaction') setAgentCompaction(payload)
+        if (type === 'progress_start' && payload.block?.id) {
+          responseMessage.thinking = false
+          const block = { ...payload.block, content: '', isTyping: false }
+          upsertAgentProcessBlock(responseMessage.processBlocks, block)
+        }
+        if (type === 'progress_delta' && payload.id) {
+          const block = findAgentProcessBlock(responseMessage.processBlocks, payload.id)
+          if (block) agentTypewriter.enqueue(block, payload.content || '')
+        }
+        if (type === 'progress_end' && payload.id) {
+          const block = findAgentProcessBlock(responseMessage.processBlocks, payload.id)
+          if (block) block.isStreaming = false
+        }
+        if (type === 'trace_step' && payload.block?.id) {
+          responseMessage.thinking = false
+          upsertAgentProcessBlock(responseMessage.processBlocks, payload.block)
+        }
         if (type === 'delta') {
           agentTypewriter.enqueue(responseMessage, payload.content || '')
         }
@@ -558,10 +578,15 @@ export function useAgentWorkspace({ route, router }) {
           hasResult = true
           responseMessage.taskPlanVisible = false
           resultPromise = (async () => {
-            await agentTypewriter.waitForEmpty(responseMessage)
+            await Promise.all([
+              agentTypewriter.waitForEmpty(responseMessage),
+              ...responseMessage.processBlocks.filter(block => block.type === 'text').map(block => agentTypewriter.waitForEmpty(block))
+            ])
             responseMessage.thinking = false
             responseMessage.error = false
             agentTypewriter.calibrate(responseMessage, payload.answer || responseMessage.content || '我暂时没有查到结果。')
+            responseMessage.processBlocks = payload.processBlocks || responseMessage.processBlocks
+            responseMessage.durationMs = Number(payload.durationMs || (Date.now() - responseMessage.startedAt))
           })()
           responseMessage.cards = payload.cards || []
           responseMessage.actions = payload.actions || []
@@ -608,6 +633,7 @@ export function useAgentWorkspace({ route, router }) {
       if (!hasResult) throw new Error('Agent 响应中断，请重试。')
     } catch (error) {
       agentTypewriter.cancel(responseMessage)
+      responseMessage.processBlocks.filter(block => block.type === 'text').forEach(block => agentTypewriter.cancel(block))
       responseMessage.thinking = false
       responseMessage.error = true
       responseMessage.taskPlanVisible = false

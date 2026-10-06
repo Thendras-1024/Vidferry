@@ -640,11 +640,32 @@
 
   &.is-assistant {
     justify-self: start;
+    width: min(100%, 920px);
+    grid-template-columns: 76px minmax(0, 1fr);
+    column-gap: 12px;
+
+    > .agent-message-role {
+      grid-column: 1;
+      grid-row: 1;
+      width: 76px;
+      flex-direction: column;
+      justify-content: flex-start;
+      gap: 8px;
+      font-weight: 600;
+      text-align: center;
+    }
+
+    > :not(.agent-message-role) {
+      grid-column: 2;
+      min-width: 0;
+    }
 
     .agent-message-content {
-      background: var(--vf-surface);
       color: $text-primary;
-      border: 1px solid $border-light;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
     }
   }
 }
@@ -665,13 +686,27 @@
   object-fit: cover;
 }
 
+.agent-message.is-assistant > .agent-message-role img {
+  width: 76px;
+  height: 76px;
+  border-radius: 14px;
+}
+
 .agent-message-content {
-  white-space: pre-wrap;
   line-height: 1.6;
   padding: 10px 12px;
   border-radius: 8px;
   font-size: 14px;
   box-shadow: 0 3px 10px rgba(0, 21, 41, 0.04);
+}
+
+.agent-final-answer {
+  white-space: pre-wrap;
+  line-height: 1.75;
+}
+
+.agent-process-blocks + .agent-final-answer {
+  margin-top: 14px;
 }
 
 .agent-thinking {
@@ -1616,6 +1651,24 @@
 
   .agent-page .agent-message {
     max-width: 94%;
+  }
+}
+
+@media (max-width: 520px) {
+  .agent-message.is-assistant {
+    grid-template-columns: 64px minmax(0, 1fr);
+    column-gap: 10px;
+    max-width: 100%;
+
+    > .agent-message-role {
+      width: 64px;
+    }
+  }
+
+  .agent-message.is-assistant > .agent-message-role img {
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
   }
 }
 

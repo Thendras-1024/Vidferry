@@ -34,14 +34,15 @@
                 </div>
                 <div v-for="message in agentMessages" :key="message.id" class="agent-message" :class="`is-${message.role}`">
                   <div class="agent-message-role">
-                    <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Agent 头像">
-                    <span>{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+                    <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Evelyn 头像">
+                    <span>{{ message.role === 'user' ? '你' : 'Evelyn' }}</span>
                   </div>
                   <div class="agent-message-content">
                     <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                       <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon><span>{{ message.statusMessage || '正在思考' }}</span>
                   </div>
-                  <span v-if="message.content">{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span>
+                  <AgentProcessBlocks v-if="message.role === 'assistant'" :blocks="message.processBlocks || []" :duration-ms="message.durationMs || 0" />
+                  <div v-if="message.content || message.isTyping" class="agent-final-answer"><span>{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span></div>
                   </div>
                   <AgentTaskPlan :task-plan="message.taskPlan" :visible="message.taskPlanVisible !== false" />
                   <AgentApprovalDialog
@@ -368,11 +369,11 @@
         <div class="agent-panel">
         <div class="agent-context-card">
           <div class="agent-avatar">
-            <img :src="agentAvatarUrl" alt="Agent 头像">
+            <img :src="agentAvatarUrl" alt="Evelyn 头像">
           </div>
           <div class="agent-context-copy">
-            <strong>受控项目助手</strong>
-            <span>{{ agentContextLabel }} · {{ agentConfigWarning ? '等待视觉模型' : '在线' }}</span>
+            <strong>Evelyn</strong>
+            <span>受控项目助手 · {{ agentContextLabel }} · {{ agentConfigWarning ? '等待视觉模型' : '在线' }}</span>
           </div>
           <el-tag size="small" effect="plain" :type="agentSessionSource === 'feishu' ? 'success' : 'info'">
             {{ agentSessionSourceLabel }}
@@ -425,15 +426,16 @@
             :class="`is-${message.role}`"
           >
             <div class="agent-message-role">
-              <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Agent 头像">
-              <span>{{ message.role === 'user' ? '你' : 'Agent' }}</span>
+              <img v-if="message.role === 'assistant'" :src="agentAvatarUrl" alt="Evelyn 头像">
+              <span>{{ message.role === 'user' ? '你' : 'Evelyn' }}</span>
             </div>
             <div class="agent-message-content">
               <div v-if="message.thinking" class="agent-thinking" aria-live="polite">
                 <el-icon class="agent-thinking-icon is-loading"><Loading /></el-icon>
                 <span>{{ message.statusMessage || '正在思考' }}</span>
               </div>
-              <span v-if="message.content">{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span>
+              <AgentProcessBlocks v-if="message.role === 'assistant'" :blocks="message.processBlocks || []" :duration-ms="message.durationMs || 0" />
+              <div v-if="message.content || message.isTyping" class="agent-final-answer"><span>{{ message.content }}</span><span v-if="message.isTyping" class="agent-typing-caret" aria-hidden="true">▍</span></div>
             </div>
             <AgentTaskPlan :task-plan="message.taskPlan" :visible="message.taskPlanVisible !== false" />
             <AgentVideoStatusCard
@@ -489,6 +491,7 @@
             <span :title="agentVideoContext.title">{{ agentVideoContext.title || '未命名视频' }}</span>
             <el-tag size="small" effect="plain">{{ agentVideoContext.publishedPlatforms?.length || 0 }} 个平台</el-tag>
           </div>
+          <AgentVideoSelectionTray v-if="agentVideoSelection.length" :count="agentVideoSelection.length" :videos="agentVideoSelectionItems" :disabled="agentLoading || agentSessionReadonly" @remove="removeAgentVideoSelection" @clear="clearAgentVideoSelection" />
           <el-input
             ref="agentInputRef"
             v-model="agentInput"
@@ -499,7 +502,7 @@
             @input="limitAgentInput"
             @keydown="handleAgentInputKeydown"
           />
-          <el-button type="primary" :loading="agentLoading" :disabled="agentSessionReadonly" @click="sendAgentMessage()">
+          <el-button type="primary" :loading="agentLoading" :disabled="agentSessionReadonly || !agentInput.trim()" @click="sendAgentMessage()">
             发送
           </el-button>
         </div>
@@ -567,6 +570,7 @@ import { ChatDotRound, Clock, CollectionTag, Delete, DocumentCopy, Loading, Plus
 import AgentCopywritingProposal from '@/components/AgentCopywritingProposal.vue'
 import AgentApprovalDialog from '@/components/AgentApprovalDialog.vue'
 import AgentProcessingOptions from '@/components/AgentProcessingOptions.vue'
+import AgentProcessBlocks from '@/components/AgentProcessBlocks.vue'
 import AgentResultCard from '@/components/AgentResultCard.vue'
 import AgentTaskPlan from '@/components/AgentTaskPlan.vue'
 import AgentVideoStatusCard from '@/components/AgentVideoStatusCard.vue'
