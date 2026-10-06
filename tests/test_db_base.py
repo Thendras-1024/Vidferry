@@ -5,6 +5,10 @@ def test_postgres_pool_disables_prepared_statements_and_closes(monkeypatch):
     created = []
 
     class Pool:
+        @staticmethod
+        def check_connection(_connection):
+            return None
+
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             self.closed = False
@@ -25,6 +29,8 @@ def test_postgres_pool_disables_prepared_statements_and_closes(monkeypatch):
         "row_factory": base.tuple_row,
         "prepare_threshold": None,
     }
+    assert pool.kwargs["open"] is True
+    assert pool.kwargs["check"] is Pool.check_connection
 
     base.close_database_pool()
 

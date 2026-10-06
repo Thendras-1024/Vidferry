@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import sys
 import time
@@ -541,6 +542,50 @@ def test_agent_processing_payload_uses_saved_workflow_settings(monkeypatch):
     assert payload["processVersion"] == "editing_v1"
     assert payload["highlightIntroEnabled"] is True
     assert payload["commentBurnEnabled"] is True
+
+
+def test_pending_publish_plan_does_not_nest_database_connections(monkeypatch):
+    backend = _backend()
+    active_connections = 0
+
+    class Cursor:
+        def execute(self, *_args):
+            return None
+
+        def fetchone(self):
+            return {"status": 1}
+
+    class Connection:
+        row_factory = False
+
+        def cursor(self):
+            return Cursor()
+
+    @contextlib.contextmanager
+    def connect(**_kwargs):
+        nonlocal active_connections
+        active_connections += 1
+        try:
+            yield Connection()
+        finally:
+            active_connections -= 1
+
+    monkeypatch.setattr(backend, "_agent_pending_publish_rows", lambda _limit: [(
+        {"id": "video-1", "title": "Video", "processedFilePath": "/tmp/video.mp4"},
+        {"ownerUserId": 7, "publishToDouyin": True, "account": "douyin-account"},
+    )])
+
+    def published_platforms(_video_id):
+        assert active_connections == 0
+        return {"items": []}
+
+    monkeypatch.setattr(backend, "get_publish_platforms", published_platforms)
+    monkeypatch.setattr(backend, "_db_connect", connect)
+
+    result = backend.generate_pending_publish_plan()
+
+    assert result["total"] == 1
+    assert active_connections == 0
 
 
 def test_agent_execution_processing_options_are_one_time_overrides(monkeypatch):

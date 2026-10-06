@@ -103,7 +103,7 @@ def prepare_failed_publish_retry(
         material_row = cursor.fetchone()
         if not material_row:
             raise ValueError("原任务的成片素材不存在，无法重发")
-        material = _row_to_material(material_row)
+        material = _row_to_material(material_row, cursor=cursor)
         file_path = material.get("file_path") or material.get("storage_key") or source.get("filePath")
         file_list, materials = _validate_publish_processed_files([file_path], owner_user_id)
 

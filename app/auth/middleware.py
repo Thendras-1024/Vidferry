@@ -11,6 +11,7 @@ from flask import g, jsonify, request
 from app.auth.service import csrf_token_for, record_audit, resolve_session
 from app.auth.phone_service import _consume_rate, _rate_hash
 from app.auth.service import AuthError
+from app.db.base import PoolTimeout
 from app.config import (
     AUTH_ALLOW_COOKIE_EXPORT, AUTH_COOKIE_NAME,
     AUTH_TRUSTED_PROXY_CIDRS,
@@ -97,7 +98,17 @@ def register_auth_middleware(app):
         if _is_public_request():
             return None
         token = request.cookies.get(AUTH_COOKIE_NAME, "")
-        session = resolve_session(token)
+        try:
+            session = resolve_session(token)
+        except PoolTimeout:
+            app.logger.warning(
+                "database pool timeout : path = %s | method = %s",
+                request.path,
+                request.method,
+            )
+            response, status = _json_error(503, "数据库暂时繁忙，请稍后重试", "DATABASE_BUSY")
+            response.headers["Retry-After"] = "1"
+            return response, status
         if not session:
             return _json_error(401, "登录状态已失效，请重新登录", "AUTH_REQUIRED")
         g.current_user = session["user"]

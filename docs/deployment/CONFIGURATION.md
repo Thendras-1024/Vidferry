@@ -21,7 +21,7 @@
 | `VIDFERRY_CORS_ORIGINS` | 允许的浏览器来源，逗号分隔；默认包含本地前端 `55173`。未来域名部署必须填写精确 HTTPS 来源，不能使用通配符。 |
 | `DATABASE_URL` | 必填。PostgreSQL 连接串；本地 Docker 部署由准备脚本生成。 |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `docker-compose.postgres.yml` 使用的本地数据库信息。 |
-| `DATABASE_POOL_MIN_SIZE` / `DATABASE_POOL_MAX_SIZE` / `DATABASE_POOL_TIMEOUT_SECONDS` | 可选连接池下限、上限和取连接超时，默认 `1` / `8` / `30` 秒。 |
+| `DATABASE_POOL_MIN_SIZE` / `DATABASE_POOL_MAX_SIZE` / `DATABASE_POOL_TIMEOUT_SECONDS` | 可选连接池下限、上限和取连接超时，默认 `1` / `16` / `30` 秒。 |
 
 首次 Windows 本地部署执行 `python scripts/prepare_local_env.py` 后，会补齐 `POSTGRES_*`、`DATABASE_URL` 和 `VIDFERRY_AUTH_SECRET`，不会填写模型或平台凭据。
 

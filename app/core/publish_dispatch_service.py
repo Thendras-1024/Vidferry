@@ -181,7 +181,7 @@ def enqueue_publish_tasks(tasks, *, source, source_ref_id="", owner_user_id=None
         material_row = cursor.fetchone()
         if not material_row:
             raise ValueError("Publish material is no longer available.")
-        material = _row_to_material(material_row)
+        material = _row_to_material(material_row, cursor=cursor)
         video_id = material.get("source_video_id") or _material_source_video_id(material)
         if not video_id:
             raise ValueError("Publish material is not linked to a source video.")

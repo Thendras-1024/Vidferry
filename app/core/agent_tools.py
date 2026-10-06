@@ -826,13 +826,17 @@ def generate_pending_publish_plan(limit=None, now=None):
     requested = _agent_limit(limit)
     now = now or _datetime.datetime.now()
     rows = _agent_pending_publish_rows(requested)
+    published_by_video = {
+        video.get("id"): get_publish_platforms(video.get("id")).get("items") or []
+        for video, _job in rows
+    }
     items = []
     with _db_connect() as conn:
         conn.row_factory = True
         cursor = conn.cursor()
         for video, job in rows:
             owner_user_id = job.get("ownerUserId")
-            published = get_publish_platforms(video.get("id")).get("items") or []
+            published = published_by_video.get(video.get("id"), [])
             published_types = {int(item.get("platformType") or 0) for item in published}
             platforms = []
             risks = []

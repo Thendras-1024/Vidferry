@@ -15,9 +15,20 @@ def workflow_control_checkpoint(job_id):
         return ""
 
 
-def _get_youtube_video_record(video_id, owner_user_id=None):
+def _get_youtube_video_record(video_id, owner_user_id=None, *, cursor=None):
     if not video_id:
         return None
+    if cursor is not None:
+        if owner_user_id is None:
+            cursor.execute("SELECT * FROM youtube_videos WHERE video_id = %s", (video_id,))
+        else:
+            cursor.execute(
+                "SELECT * FROM youtube_videos WHERE video_id = %s AND owner_user_id = %s",
+                (video_id, owner_user_id),
+            )
+        row = cursor.fetchone()
+        return _row_to_youtube_video(row) if row else None
+
     init_youtube_video_table()
     with _db_connect() as conn:
         conn.row_factory = True

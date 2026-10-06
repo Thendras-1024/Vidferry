@@ -680,7 +680,7 @@ def _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id):
           AND record.owner_user_id = video.owner_user_id
           AND record.deleted_at IS NULL
           AND record.invalidated_at IS NULL
-          AND COALESCE(NULLIF(record.status, ''), 'confirmed') IN ('confirmed', 'reused')
+          AND (record.status IN ('confirmed', 'reused') OR NULLIF(record.status, '') IS NULL)
       )
     ''', (owner_user_id,))
     repaired_count = int(cursor.rowcount or 0)
@@ -713,7 +713,7 @@ def _reconcile_youtube_statuses_with_material_records(cursor, owner_user_id):
           AND record.owner_user_id = youtube_videos.owner_user_id
           AND record.deleted_at IS NULL
           AND record.invalidated_at IS NULL
-          AND COALESCE(NULLIF(record.status, ''), 'confirmed') IN ('confirmed', 'reused')
+          AND (record.status IN ('confirmed', 'reused') OR NULLIF(record.status, '') IS NULL)
       )
     ''', (owner_user_id,))
 
@@ -988,7 +988,7 @@ def delete_youtube_video_record(video_id, owner_user_id, enforce_material_restri
             )
             _archive_published_material(
                 cursor,
-                _row_to_material(legacy_material) if legacy_material else {},
+                _row_to_material(legacy_material, cursor=cursor) if legacy_material else {},
                 _row_to_youtube_video(video),
                 "历史发布",
                 _now_iso(),
@@ -1218,7 +1218,7 @@ def reset_youtube_video_processing(video_id, owner_user_id, delete_processed=Tru
         if delete_processed:
             _cleanup_editing_v1_artifacts(video, cursor=cursor)
             for row in material_rows:
-                record = _row_to_material(row)
+                record = _row_to_material(row, cursor=cursor)
                 if process_version and record.get("processVersion") != process_version:
                     continue
                 file_path = _material_file_path(record)

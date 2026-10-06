@@ -597,7 +597,7 @@ def _material_duration(record, source_video=None, probe_missing=True):
     return _format_duration_label(duration_seconds), duration_seconds
 
 
-def _row_to_material(row):
+def _row_to_material(row, *, source_video=None, cursor=None):
     item = dict(row)
     item["upload_time"] = _material_datetime_text(item.get("upload_time"))
     metadata = _material_metadata(item)
@@ -610,10 +610,13 @@ def _row_to_material(row):
     item["source_video_id"] = item.get("source_video_id") or ""
     item["status"] = item.get("status") or "ready"
     item["metadata"] = metadata
-    source_video = None
-    if item["source_video_id"]:
+    if source_video is None and item["source_video_id"]:
         try:
-            source_video = _get_youtube_video_record(item["source_video_id"], item.get("owner_user_id"))
+            source_video = _get_youtube_video_record(
+                item["source_video_id"],
+                item.get("owner_user_id"),
+                cursor=cursor,
+            )
         except Exception:
             source_video = None
 
@@ -1285,7 +1288,7 @@ def register_material(
         )
         existing = cursor.fetchone()
         if existing:
-            return _row_to_material(existing)
+            return _row_to_material(existing, cursor=cursor)
         cursor.execute('''
         INSERT INTO file_records (
             asset_id, filename, original_filename, filesize, file_path, storage_key,
@@ -1312,7 +1315,7 @@ def register_material(
         conn.commit()
         file_record_id = cursor.fetchone()[0]
         cursor.execute(f"SELECT {_FILE_RECORD_COLUMNS} FROM file_records WHERE id = %s AND owner_user_id = %s", (file_record_id, owner_user_id))
-        return _row_to_material(cursor.fetchone())
+        return _row_to_material(cursor.fetchone(), cursor=cursor)
 
 
 def _youtube_material_metadata(job, stage, file_path):
@@ -1416,7 +1419,7 @@ def _validate_publish_processed_files(file_list, owner_user_id=None):
             record = cursor.fetchone()
             if not record:
                 raise ValueError("发布素材不存在或不属于当前用户")
-            material = _row_to_material(record)
+            material = _row_to_material(record, cursor=cursor)
             if material.get("source_type") != "youtube_processed":
                 raise ValueError("发布中心只支持处理后视频，请先完成字幕处理和兼容转码。")
             resolved_path = _material_file_path(material)
@@ -1664,12 +1667,22 @@ def _mark_published_materials(
             record = cursor.fetchone()
             if not record:
                 continue
-            material = _row_to_material(record)
+            try:
+                material = _row_to_material(record, cursor=cursor)
+            except TypeError as exc:
+                if "unexpected keyword argument 'cursor'" not in str(exc):
+                    raise
+                material = _row_to_material(record)
             video_id = material.get("source_video_id") or _material_source_video_id(material)
             if not video_id:
                 continue
 
-            video = _get_youtube_video_record(video_id, owner_user_id) or {}
+            try:
+                video = _get_youtube_video_record(video_id, owner_user_id, cursor=cursor) or {}
+            except TypeError as exc:
+                if "unexpected keyword argument 'cursor'" not in str(exc):
+                    raise
+                video = _get_youtube_video_record(video_id, owner_user_id) or {}
             _archive_published_material(
                 cursor,
                 material,
@@ -1751,7 +1764,7 @@ def reserve_publish_tasks_pending(tasks, *, cursor=None, skip_duplicates=False):
             record = cursor.fetchone()
             if not record:
                 continue
-            material = _row_to_material(record)
+            material = _row_to_material(record, cursor=cursor)
             video_id = material.get("source_video_id") or _material_source_video_id(material)
             if not video_id:
                 continue
@@ -1823,7 +1836,7 @@ def reserve_publish_tasks_pending(tasks, *, cursor=None, skip_duplicates=False):
                     "PUBLISH_CROSS_ACCOUNT_CONFIRMATION",
                     {"videoId": video_id, "platformType": int(platform_type or 0), "recordId": cross_account.get("id")},
                 )
-            video = _get_youtube_video_record(video_id, owner_user_id) or {}
+            video = _get_youtube_video_record(video_id, owner_user_id, cursor=cursor) or {}
             record_id = _archive_published_material(
                 cursor,
                 material,

@@ -14,10 +14,11 @@ from app.config import (
 try:
     import psycopg
     from psycopg.rows import tuple_row
-    from psycopg_pool import ConnectionPool
+    from psycopg_pool import ConnectionPool, PoolTimeout
 except ImportError:
     psycopg = None
     ConnectionPool = None
+    PoolTimeout = TimeoutError
 
 
 DATABASE_INTEGRITY_ERRORS = (psycopg.IntegrityError,) if psycopg else ()
@@ -45,7 +46,9 @@ def _postgres_pool():
                 conninfo=DATABASE_URL,
                 min_size=DATABASE_POOL_MIN_SIZE,
                 max_size=DATABASE_POOL_MAX_SIZE,
+                open=True,
                 timeout=DATABASE_POOL_TIMEOUT_SECONDS,
+                check=ConnectionPool.check_connection,
                 kwargs={"row_factory": tuple_row, "prepare_threshold": None},
             )
         return _database_pool
