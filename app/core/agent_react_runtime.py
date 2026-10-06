@@ -274,6 +274,15 @@ def _run_react_loop(message, context, session_id=""):
             tool_results.append(item)
             observations.append(item)
             continue
+        if tool_name in DOUYIN_ANALYTICS_TOOL_NAMES and not douyin_analytics_skill_loaded(observations):
+            item = {
+                "tool": tool_name,
+                "args": args,
+                "error": "调用抖音分析工具前必须先 load_skill(name='douyin-analytics')。",
+            }
+            tool_results.append(item)
+            observations.append(item)
+            continue
         if tool_name in _VIDEO_LEADS_TOOL_NAMES and not _agent_skill_loaded(observations, "video-leads"):
             item = {
                 "tool": tool_name,
@@ -530,6 +539,7 @@ def _agent_skill_trace_title(name):
         "viral-video-board-query": "使用爆款看板查询技能",
         "viral-video-board-action": "使用爆款看板操作技能",
         "kuaishou-analytics": "使用快手数据分析技能",
+        "douyin-analytics": "使用抖音数据分析技能",
         "project-skill-catalog": "使用 Skill 目录技能",
     }
     return labels.get(name, f"使用 {name} 技能")

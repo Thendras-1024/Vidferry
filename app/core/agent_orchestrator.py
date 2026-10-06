@@ -378,9 +378,10 @@ def _normalize_agent_tool_args(name, args):
     if "limit" in normalized:
         if name == "start_viral_video_analysis":
             normalized["limit"] = int(normalized["limit"])
-        elif name not in KUAISHOU_ANALYTICS_TOOL_NAMES:
+        elif name not in KUAISHOU_ANALYTICS_TOOL_NAMES and name not in DOUYIN_ANALYTICS_TOOL_NAMES:
             normalized["limit"] = _agent_limit(normalized.get("limit"))
     normalized = normalize_kuaishou_agent_args(name, normalized)
+    normalized = normalize_douyin_agent_args(name, normalized)
     if name == "list_videos_by_status":
         status = str(normalized.get("status") or "initial").strip()
         normalized["status"] = status if status in AGENT_VIDEO_STATUSES else "initial"
@@ -1103,6 +1104,9 @@ def _run_agent_tool_raw(name, args, session_id=""):
     if name == "get_agent_run_overview":
         return get_agent_observability(args.get("limit"))
     handled, result = run_kuaishou_agent_tool(name, args)
+    if handled:
+        return result
+    handled, result = run_douyin_agent_tool(name, args)
     if handled:
         return result
     if name == "search_youtube_candidates":

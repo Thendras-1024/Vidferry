@@ -298,6 +298,33 @@ AGENT_TOOL_SPECS = [
         "readOnly": True,
     },
     {
+        "name": "list_douyin_video_metrics",
+        "description": "导出并分析当前用户一个抖音账号在日期范围内的公开作品指标。默认最近 7 个 Asia/Shanghai 日历日，按作品名称 SHA-256 去重，不读取评论正文。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "accountId": {"type": "integer"}, "fromDate": {"type": "string"}, "toDate": {"type": "string"},
+                "sortBy": {"type": "string", "enum": ["views", "engagementRate", "completionRate", "followersGained"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "includeStrategy": {"type": "boolean"},
+            },
+            "additionalProperties": False,
+        },
+        "readOnly": True,
+    },
+    {
+        "name": "get_douyin_video_metrics",
+        "description": "读取当前用户抖音公开作品的当前指标、历史快照变化和同区间排名；按 titleHash 或规范化作品名称定位。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "accountId": {"type": "integer"}, "titleHash": {"type": "string"}, "title": {"type": "string"},
+                "fromDate": {"type": "string"}, "toDate": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "readOnly": True,
+    },
+    {
         "name": "inspect_youtube_url",
         "description": "读取一个 YouTube 视频链接的元数据，用于生成待确认的导入线索；不会导入或下载视频。",
         "parameters": {

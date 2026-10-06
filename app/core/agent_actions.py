@@ -1790,6 +1790,10 @@ def _agent_result_cards(tool_results, session_id=""):
             new_cards, new_actions = kuaishou_agent_result_cards(name, result)
             cards.extend(new_cards)
             actions.extend(new_actions)
+        elif name in DOUYIN_ANALYTICS_TOOL_NAMES:
+            new_cards, new_actions = douyin_agent_result_cards(name, result)
+            cards.extend(new_cards)
+            actions.extend(new_actions)
     tool_cards, tool_actions = agent_tool_result_cards(tool_results)
     cards.extend(tool_cards)
     actions.extend(tool_actions)

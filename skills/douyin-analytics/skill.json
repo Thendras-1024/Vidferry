@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "skill-manifest-v1",
+  "name": "douyin-analytics",
+  "agentInvocable": true,
+  "domain": "diagnose_run",
+  "description": "只读分析当前用户抖音已发布公开作品的导出指标、日期区间表现和历史变化。",
+  "useWhen": ["查询抖音已发布作品数据", "比较抖音账号一段时间内的作品表现", "分析抖音作品标题和指标策略"],
+  "avoidWhen": ["登录或发布", "读取评论正文、字幕或其他网页内容", "跨用户或跨账号混合数据"],
+  "actions": {
+    "list_videos": {
+      "description": "导出并比较抖音账号日期范围内的公开作品。",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"accountId": {"type": "integer"}, "fromDate": {"type": "string"}, "toDate": {"type": "string"}, "sortBy": {"type": "string", "enum": ["views", "engagementRate", "completionRate", "followersGained"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "includeStrategy": {"type": "boolean"}}},
+      "allowedTools": ["list_douyin_video_metrics"],
+      "readOnly": true,
+      "confirmation": "none"
+    },
+    "metrics": {
+      "description": "读取一条抖音公开作品的当前指标、历史变化和同区间排名。",
+      "inputSchema": {"type": "object", "additionalProperties": false, "properties": {"accountId": {"type": "integer"}, "titleHash": {"type": "string"}, "title": {"type": "string"}, "fromDate": {"type": "string"}, "toDate": {"type": "string"}}},
+      "allowedTools": ["get_douyin_video_metrics"],
+      "readOnly": true,
+      "confirmation": "none"
+    }
+  }
+}

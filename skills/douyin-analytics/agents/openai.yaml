@@ -1,0 +1,7 @@
+interface:
+  display_name: "抖音已发布数据分析"
+  short_description: "按日期范围分析抖音公开作品指标、排名和内容策略"
+  default_prompt: "Use $douyin-analytics to analyze my Douyin published videos."
+
+policy:
+  allow_implicit_invocation: true

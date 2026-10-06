@@ -14,6 +14,8 @@ _AGENT_SKILL_TOOL_MAP = {
     ("kuaishou-analytics", "metrics"): lambda params: [("get_published_video_metrics", dict(params))],
     ("kuaishou-analytics", "list_videos"): lambda params: [("list_account_video_metrics", dict(params))],
     ("kuaishou-analytics", "comments"): lambda params: [("get_published_video_comments", dict(params))],
+    ("douyin-analytics", "metrics"): lambda params: [("get_douyin_video_metrics", dict(params))],
+    ("douyin-analytics", "list_videos"): lambda params: [("list_douyin_video_metrics", dict(params))],
     ("local-video-status", "list_by_status"): lambda params: [("list_videos_by_status", dict(params))],
     ("local-video-status", "detail"): lambda params: [("get_video_detail", {"query": params["query"]})],
     ("local-video-status", "publish_records"): lambda params: [("get_publish_platforms", {"videoId": params["videoId"]})],
