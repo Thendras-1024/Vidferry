@@ -69,4 +69,3 @@ def douyin_agent_result_cards(name, result):
             for item in items[:5]
         ],
     }], []
-

@@ -181,7 +181,7 @@ def _stream_event_usage(data):
 
 
 def stream_text_completion(*, messages, model, api_key, base_url, timeout, temperature, max_tokens,
-                           profile_channel="agent", usage_callback=None):
+                           profile_channel="agent", usage_callback=None, disable_thinking=None):
     """仅供 Agent 展示回答使用的 OpenAI 兼容 SSE 文本流。"""
     if not api_key or not base_url or not model:
         raise RuntimeError("模型 API Key、Base URL 或模型名称未配置。")
@@ -195,11 +195,9 @@ def stream_text_completion(*, messages, model, api_key, base_url, timeout, tempe
         "max_tokens": int(max_tokens),
         "stream": True,
     }
-    payload.update(provider_optional_fields(
-        provider,
-        disable_thinking=(profile or {}).get("thinkingRequested", True),
-        structured=False,
-    ))
+    if disable_thinking is None:
+        disable_thinking = (profile or {}).get("thinkingRequested", True)
+    payload.update(provider_optional_fields(provider, disable_thinking=bool(disable_thinking), structured=False))
 
     last_error = None
     candidate_payloads = []

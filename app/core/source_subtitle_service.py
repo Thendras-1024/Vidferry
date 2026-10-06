@@ -646,12 +646,6 @@ def analyze_source_subtitles(job, video_path, duration, telemetry=None, asr_segm
                 (job or {}).get("id") or "-", type(retry_exc).__name__, reason,
                 exc_info=True,
             )
-        ocr_result, _ocr_error = _run_source_subtitle_ocr_fallback(
-            job, video_path, duration, asr_segments, sampling, reason,
-        )
-        if ocr_result:
-            ocr_result["attempts"] = attempts + ocr_result.get("attempts", [])
-            return ocr_result, {}
         return _source_subtitle_analysis(
             mode,
             "unknown",

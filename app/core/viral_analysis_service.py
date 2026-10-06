@@ -383,17 +383,19 @@ def start_viral_analysis(item_ids, analysis_mode=None, owner_user_id=None):
         owned = conn.execute("SELECT id, batch_id FROM viral_analysis_items WHERE owner_user_id = %s AND id = ANY(%s)", (owner, ids)).fetchall()
     if len(owned) != len(set(ids)):
         raise PermissionError("只能分析当前用户看板中的视频")
-    batch_ids = list({row["batch_id"] for row in owned})
+    batch_ids = list({row.get("batch_id") for row in owned if row.get("batch_id")})
     with _db_connect() as conn:
         conn.execute("UPDATE viral_analysis_items SET selected_for_analysis = TRUE, analysis_mode = %s, analysis_status = 'queued', updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s)", (mode, _viral_now(), owner, ids))
-        conn.execute("UPDATE viral_analysis_batches SET status = 'analyzing', completed_at = NULL, updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s)", (_viral_now(), owner, batch_ids))
+        if batch_ids:
+            conn.execute("UPDATE viral_analysis_batches SET status = 'analyzing', completed_at = NULL, updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s)", (_viral_now(), owner, batch_ids))
         conn.commit()
     try:
         _submit_background_task("viral_analysis", _run_viral_analysis_items, ids, owner, owner_user_id=owner)
     except BackgroundQueueFullError:
         with _db_connect() as conn:
             conn.execute("UPDATE viral_analysis_items SET analysis_status = 'pending', updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s) AND analysis_status = 'queued'", (_viral_now(), owner, ids))
-            conn.execute("UPDATE viral_analysis_batches SET status = 'deferred', updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s)", (_viral_now(), owner, batch_ids))
+            if batch_ids:
+                conn.execute("UPDATE viral_analysis_batches SET status = 'deferred', updated_at = %s WHERE owner_user_id = %s AND id = ANY(%s)", (_viral_now(), owner, batch_ids))
             conn.commit()
         backend_logger.warning("viral analysis deferred : owner_user_id = %s | item_count = %s | reason = queue_full", owner, len(ids))
         return {"status": "deferred", "count": 0, "itemIds": ids, "analysisMode": mode}

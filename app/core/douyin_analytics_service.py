@@ -417,4 +417,3 @@ def get_douyin_video_metrics(title_hash=None, title=None, account_id=None, from_
         "delta": delta,
         "warnings": listing.get("warnings") or [],
     }
-

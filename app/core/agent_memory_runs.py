@@ -62,7 +62,12 @@ def get_latest_agent_session_compaction(session_id):
 def get_latest_agent_session_chat_usage(session_id):
     run = _latest_agent_session_run(session_id, "chat")
     usage = (run or {}).get("output", {}).get("usage", {})
-    return int(usage.get("promptTokens") or 0) if isinstance(usage, dict) else 0
+    if not isinstance(usage, dict):
+        return 0
+    try:
+        return max(0, int(usage.get("promptTokens") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def get_latest_agent_run(run_type, subject_type="", subject_id="", legacy_file_path=""):

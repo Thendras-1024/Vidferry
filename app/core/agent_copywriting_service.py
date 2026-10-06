@@ -44,7 +44,7 @@ def _agent_copywriting_cleanup_expired(now=None):
     expired = [
         proposal_id
         for proposal_id, proposal in _AGENT_COPYWRITING_PROPOSALS.items()
-        if float(proposal.get("expiresAt") or 0) <= now
+        if float(proposal.get('expiresAt') or 0) <= now
     ]
     for proposal_id in expired:
         _AGENT_COPYWRITING_PROPOSALS.pop(proposal_id, None)
@@ -206,7 +206,7 @@ def _agent_copywriting_restore_proposal(proposal_id, session_id):
         **proposal,
         "proposalId": proposal_id,
         "sessionId": session_id,
-        "expiresAt": _time.time() + _AGENT_COPYWRITING_PROPOSAL_TTL_SECONDS,
+        "expiresAt": proposal.get('expiresAt') or 0,
     }
 
 
@@ -224,6 +224,8 @@ def _agent_copywriting_get_proposal(proposal_id, session_id):
                 _AGENT_COPYWRITING_PROPOSALS[proposal_id] = proposal
         if not proposal or proposal.get("sessionId") != session_id:
             raise ValueError("文案提案已失效，请重新让 Agent 生成。")
+        if float(proposal.get('expiresAt') or 0) <= _time.time():
+            raise ValueError("文案提案已过期，请重新生成。")
         return proposal
 
 

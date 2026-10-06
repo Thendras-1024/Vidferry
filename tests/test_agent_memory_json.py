@@ -134,3 +134,17 @@ def test_agent_usage_summary_keeps_all_token_dimensions():
     assert backend._agent_usage_summary(usages) == {
         "tokens": 10, "totalTokens": 10, "promptTokens": 8, "completionTokens": 2,
     }
+
+
+def test_agent_usage_counts_survive_sanitization_and_legacy_redaction(monkeypatch):
+    backend = create_backend_module("test_agent_usage_redaction_backend")
+    usage = {"promptTokens": 8, "completionTokens": 2, "totalTokens": 10}
+
+    assert backend.sanitize_agent_data({"usage": usage, "prompt": "private"}) == {
+        "usage": usage, "prompt": "[已脱敏]",
+    }
+    assert backend.sanitize_agent_data({"tokens": 123}) == {"tokens": "[已脱敏]"}
+    monkeypatch.setattr(backend, "_latest_agent_session_run", lambda *_: {"output": {"usage": {"promptTokens": "[已脱敏]"}}})
+    assert backend.get_latest_agent_session_chat_usage("session-1") == 0
+    monkeypatch.setattr(backend, "_latest_agent_session_run", lambda *_: {"output": {"usage": usage}})
+    assert backend.get_latest_agent_session_chat_usage("session-1") == 8

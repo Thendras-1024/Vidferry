@@ -5,6 +5,7 @@ from __future__ import annotations
 import os as _os
 import re as _re
 import traceback as _agent_traceback
+import datetime as _datetime
 
 
 _AGENT_SECRET_PATTERNS = [
@@ -23,6 +24,7 @@ _AGENT_SENSITIVE_FIELDS = (
     "authorization", "connection_string", "connectionstring", "dsn", "database_url", "databaseurl", "credential",
     "prompt", "instructions", "reasoning_content", "sensitive",
 )
+_AGENT_USAGE_COUNT_FIELDS = {"tokens", "totalTokens", "promptTokens", "completionTokens"}
 
 _AGENT_VAGUE_REQUESTS = (
     "处理一下", "弄一下", "搞一下", "帮我处理", "帮我弄", "帮我搞", "继续做",
@@ -168,13 +170,18 @@ def sanitize_agent_output(value):
     return text
 
 
-def sanitize_agent_data(value):
+def sanitize_agent_data(value, *, _usage=False):
     """公开参数、输出和异常共用脱敏规则，不改变业务执行时的原始数据。"""
+    if isinstance(value, (_datetime.datetime, _datetime.date, _datetime.time)):
+        return value.isoformat()
     if isinstance(value, dict):
         return {
-            sanitize_agent_output(str(key)): "[已脱敏]" if any(
-                field in str(key).lower().replace("-", "_") for field in _AGENT_SENSITIVE_FIELDS
-            ) else sanitize_agent_data(item)
+            sanitize_agent_output(str(key)): (
+                item if _usage and key in _AGENT_USAGE_COUNT_FIELDS and isinstance(item, (int, float)) and not isinstance(item, bool)
+                else "[已脱敏]" if any(
+                    field in str(key).lower().replace("-", "_") for field in _AGENT_SENSITIVE_FIELDS
+                ) else sanitize_agent_data(item, _usage=key == "usage")
+            )
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
