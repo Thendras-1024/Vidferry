@@ -117,6 +117,31 @@ def release_unknown_publish(record_id):
         return jsonify({"code": 500, "msg": f"释放发布占位失败: {exc}", "data": None}), 500
 
 
+@app.route('/publish/target-records/<int:record_id>/confirm-published', methods=['POST'])
+def confirm_published_target(record_id):
+    try:
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict) or payload.get("confirmed") is not True:
+            raise ValueError("请先确认平台已发布")
+        result = resolve_uncertain_publish_record(
+            record_id,
+            "confirmed",
+            payload.get("reason") or "",
+            payload.get("platformWorkUrl") or "",
+            _current_account_owner_id(),
+        )
+        return jsonify({"code": 200, "msg": "已确认平台发布成功", "data": result}), 200
+    except LookupError as exc:
+        return jsonify({"code": 404, "msg": str(exc), "data": None}), 404
+    except WorkflowConflictError as exc:
+        return jsonify({"code": 409, "msg": str(exc), "data": {"errorCode": exc.error_code, "errorType": exc.error_type, **exc.data}}), 409
+    except ValueError as exc:
+        return jsonify({"code": 400, "msg": str(exc), "data": None}), 400
+    except Exception as exc:
+        backend_logger.exception("confirm published target failed : record_id = %s | error_type = %s", record_id, type(exc).__name__)
+        return jsonify({"code": 500, "msg": "确认发布结果失败，请稍后重试", "data": None}), 500
+
+
 @app.route('/admin/publish/target-records/<int:record_id>/invalidate', methods=['POST'])
 def invalidate_publish_target(record_id):
     try:

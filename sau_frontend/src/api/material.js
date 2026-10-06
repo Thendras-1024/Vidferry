@@ -63,6 +63,14 @@ export const materialApi = {
   releaseUnknownPublishRecord: (id, reason = '') => {
     return http.post(`/publish/target-records/${id}/release-unknown`, { confirmed: true, reason })
   },
+
+  confirmPublishedTarget: (id, reason = '', platformWorkUrl = '') => {
+    return http.post(`/publish/target-records/${id}/confirm-published`, {
+      confirmed: true,
+      reason,
+      platformWorkUrl
+    })
+  },
   
   // 下载素材
   downloadMaterial: (assetId) => {

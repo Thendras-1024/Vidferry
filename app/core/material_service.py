@@ -2004,8 +2004,66 @@ def _refresh_scheduled_publish_task_status(cursor, publish_task_id):
     return status
 
 
-def release_unknown_publish_record(record_id, reason="", owner_user_id=None):
+def _uncertain_publish_resolution(decision):
+    normalized = str(decision or "").strip().lower()
+    if normalized == "confirmed":
+        return "confirmed", "已人工确认平台已发布"
+    if normalized == "failed":
+        return "failed", "已确认平台未发布，释放本地占位"
+    raise ValueError("decision 必须是 confirmed 或 failed")
+
+
+def _sync_manually_resolved_workflow_publish(record, owner_user_id):
+    publish_task_id = str(record.get("publish_task_id") or "")
+    if not publish_task_id:
+        return
+    with _db_connect() as conn:
+        conn.row_factory = True
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, source, source_ref_id, video_id, owner_user_id FROM publish_dispatch_jobs WHERE id = %s AND owner_user_id = %s",
+            (publish_task_id, owner_user_id),
+        )
+        job = cursor.fetchone()
+        if not job or job.get("source") != "workflow":
+            return
+        cursor.execute(
+            "SELECT platform_type, status, message, duration_ms FROM publish_dispatch_targets WHERE job_id = %s ORDER BY id",
+            (publish_task_id,),
+        )
+        results = [{
+            "platformType": int(item.get("platform_type") or 0),
+            "platformName": platform_name(item.get("platform_type")),
+            "status": item.get("status") or "failed",
+            "message": item.get("message") or "",
+            "durationMs": int(item.get("duration_ms") or 0),
+        } for item in cursor.fetchall()]
+    status = aggregate_publish_status(results)
+    message = publish_status_label(status)
+    workflow_status, workflow_step = workflow_status_from_dispatch(status)
+    update_youtube_workflow_job(
+        job["source_ref_id"],
+        status=workflow_status,
+        step=workflow_step,
+        message=message,
+        progress=100,
+        speed="",
+        eta="",
+    )
+    finish_open_workflow_events(job["source_ref_id"], workflow_status, message)
+    if status == "confirmed":
+        update_youtube_video_artifacts(job.get("video_id") or "", owner_user_id, publish_status=1)
+
+
+def resolve_uncertain_publish_record(
+    record_id,
+    decision,
+    reason="",
+    platform_work_url="",
+    owner_user_id=None,
+):
     owner_user_id = owner_user_id or _current_account_owner_id()
+    resolved_status, default_message = _uncertain_publish_resolution(decision)
     init_database_tables()
     with _db_connect() as conn:
         conn.row_factory = True
@@ -2020,18 +2078,37 @@ def release_unknown_publish_record(record_id, reason="", owner_user_id=None):
         record = dict(row)
         if (record.get("status") or "") != "uncertain":
             raise WorkflowConflictError(
-                "只有待核验的发布记录可以释放占位。",
+                "只有待核验的发布记录可以处理。",
                 "VF-PUBLISH-RECORD-NOT-UNKNOWN",
                 "PUBLISH_RECORD_NOT_UNKNOWN",
                 {"recordId": int(record_id), "status": record.get("status") or ""},
             )
         now = _now_iso()
-        message = "已确认平台未发布，释放本地占位"
+        message = default_message
         if str(reason or "").strip():
             message += f"：{str(reason).strip()[:200]}"
         cursor.execute(
-            "UPDATE published_youtube_materials SET status = 'failed', message = %s, updated_at = %s WHERE id = %s AND status = 'uncertain'",
-            (message, now, int(record_id)),
+            """
+            UPDATE published_youtube_materials
+            SET status = %s,
+                message = %s,
+                platform_work_url = CASE WHEN %s = 'confirmed' AND NULLIF(%s, '') IS NOT NULL THEN %s ELSE platform_work_url END,
+                published_at = CASE WHEN %s = 'confirmed' THEN COALESCE(published_at, %s) ELSE published_at END,
+                updated_at = %s
+            WHERE id = %s AND owner_user_id = %s AND status = 'uncertain'
+            """,
+            (
+                resolved_status,
+                message,
+                resolved_status,
+                str(platform_work_url or "").strip(),
+                str(platform_work_url or "").strip(),
+                resolved_status,
+                now,
+                now,
+                int(record_id),
+                owner_user_id,
+            ),
         )
         if not cursor.rowcount:
             raise WorkflowConflictError(
@@ -2043,24 +2120,44 @@ def release_unknown_publish_record(record_id, reason="", owner_user_id=None):
         publish_task_id = record.get("publish_task_id") or ""
         if publish_task_id:
             cursor.execute(
-                "UPDATE publish_dispatch_targets SET status = 'failed', message = %s, finished_at = %s, updated_at = %s WHERE job_id = %s AND platform_type = %s AND status = 'uncertain'",
-                (message, now, now, publish_task_id, int(record.get("platform_type") or 0)),
+                "UPDATE publish_dispatch_targets SET status = %s, message = %s, finished_at = %s, updated_at = %s WHERE job_id = %s AND platform_type = %s AND status = 'uncertain'",
+                (resolved_status, message, now, now, publish_task_id, int(record.get("platform_type") or 0)),
             )
             if not _refresh_publish_dispatch_job_status(cursor, publish_task_id):
                 cursor.execute(
-                    "UPDATE scheduled_publish_targets SET status = 'failed', message = %s, finished_at = %s, updated_at = %s WHERE task_id = %s AND platform_type = %s AND status = 'uncertain'",
-                    (message, now, now, publish_task_id, int(record.get("platform_type") or 0)),
+                    "UPDATE scheduled_publish_targets SET status = %s, message = %s, finished_at = %s, updated_at = %s WHERE task_id = %s AND platform_type = %s AND status = 'uncertain'",
+                    (resolved_status, message, now, now, publish_task_id, int(record.get("platform_type") or 0)),
                 )
                 _refresh_scheduled_publish_task_status(cursor, publish_task_id)
         publish_status = _sync_video_publish_status_from_records(cursor, record.get("video_id") or "", owner_user_id)
         conn.commit()
-        record.update({"status": "failed", "message": message, "updated_at": now})
-        return {
-            "record": _row_to_published_material(record),
-            "videoId": record.get("video_id") or "",
-            "publishStatus": publish_status,
+        record.update({
+            "status": resolved_status,
             "message": message,
-        }
+            "updated_at": now,
+            "published_at": record.get("published_at") or (now if resolved_status == "confirmed" else ""),
+            "platform_work_url": str(platform_work_url or "").strip() or record.get("platform_work_url") or "",
+        })
+    _sync_manually_resolved_workflow_publish(record, owner_user_id)
+    backend_logger.info(
+        "publish uncertain result resolved : record_id = %s | decision = %s | status = %s",
+        int(record_id), str(decision or "").strip().lower(), resolved_status,
+    )
+    return {
+        "record": _row_to_published_material(record),
+        "videoId": record.get("video_id") or "",
+        "publishStatus": publish_status,
+        "message": message,
+    }
+
+
+def release_unknown_publish_record(record_id, reason="", owner_user_id=None):
+    return resolve_uncertain_publish_record(
+        record_id,
+        "failed",
+        reason=reason,
+        owner_user_id=owner_user_id,
+    )
 
 
 def delete_publish_target_record(record_id, owner_user_id=None):

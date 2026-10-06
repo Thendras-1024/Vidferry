@@ -44,6 +44,16 @@ def test_publish_center_renders_delivery_states_and_refreshes_server_notificatio
     assert "'waiting_existing'" in source
 
 
+def test_publish_center_can_resolve_uncertain_results_in_both_directions():
+    source = (ROOT / "sau_frontend/src/views/PublishCenter.vue").read_text(encoding="utf-8")
+    api = (ROOT / "sau_frontend/src/api/material.js").read_text(encoding="utf-8")
+
+    assert "confirmPublishedTarget(task, target)" in source
+    assert "releaseUnknownPublishTarget(task, target)" in source
+    assert "作品链接（可选）" in source
+    assert "confirmPublishedTarget: (id, reason = '', platformWorkUrl = '')" in api
+
+
 def test_retry_publish_tracks_the_specific_video_until_the_dispatch_task_is_terminal():
     dialog = (ROOT / "sau_frontend/src/components/PublishRetryDialog.vue").read_text(encoding="utf-8")
     store = (ROOT / "sau_frontend/src/stores/app.js").read_text(encoding="utf-8")

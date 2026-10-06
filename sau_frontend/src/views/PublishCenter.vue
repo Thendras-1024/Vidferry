@@ -442,12 +442,22 @@
         <div v-for="task in reviewablePublishTasks" :key="`review-${task.taskId}`" class="retry-task-row">
           <div>
             <strong>{{ task.chineseTitle || '未命名发布任务' }}</strong>
-            <span>存在待核验的平台结果，请先确认平台未发布</span>
+            <span>存在待核验的平台结果，请核验后选择发布结果</span>
           </div>
           <div class="review-task-actions">
             <el-button
               v-for="target in (task.targets || []).filter(item => item.status === 'uncertain')"
               :key="target.id"
+              type="success"
+              plain
+              size="small"
+              @click="confirmPublishedTarget(task, target)"
+            >
+              确认已发布 {{ target.platform || target.platformName || '平台' }}
+            </el-button>
+            <el-button
+              v-for="target in (task.targets || []).filter(item => item.status === 'uncertain')"
+              :key="`release-${target.id}`"
               type="warning"
               plain
               size="small"
@@ -1848,6 +1858,31 @@ const releaseUnknownPublishTarget = async (task, target) => {
     await materialApi.releaseUnknownPublishRecord(target.id, `用户确认未发布 : task_id = ${task.taskId}`)
     await refreshPublishRetryTasks()
     ElMessage.success('已释放平台发布占位')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') throw error
+  }
+}
+
+const confirmPublishedTarget = async (task, target) => {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `请确认已在${target.platform || target.platformName || '平台'}作品管理页看到该视频。可选填作品链接，确认后系统会保留发布占位并禁止重复投稿。`,
+      '确认平台已发布',
+      {
+        confirmButtonText: '确认已发布',
+        cancelButtonText: '取消',
+        inputPlaceholder: '作品链接（可选）',
+        inputValue: '',
+        type: 'success'
+      }
+    )
+    await materialApi.confirmPublishedTarget(
+      target.id,
+      `用户确认已发布 : task_id = ${task.taskId}`,
+      String(value || '').trim()
+    )
+    await refreshPublishRetryTasks()
+    ElMessage.success('已确认平台发布成功')
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') throw error
   }
