@@ -2,7 +2,7 @@
   <main class="login-page">
     <section class="login-panel">
       <div class="brand">
-        <img src="/vidferry-icon.svg" alt="Vidferry">
+        <img src="/cat-avatars/5.jpg" alt="Vidferry Agent 头像">
         <div><h1>Vidferry</h1><p>视频工作台</p></div>
       </div>
       <el-tabs v-model="loginMode" stretch>
@@ -59,6 +59,7 @@ const captchaAppId = ref('')
 const passwordCaptchaRequired = ref(false)
 const codeCooldown = ref(0)
 let cooldownTimer = null
+let originalFavicon = null
 
 const passwordForm = reactive({ username: '', password: '', remember: false })
 const phoneForm = reactive({ phone: '', code: '', challengeId: '', remember: false, idempotencyKey: '' })
@@ -186,6 +187,12 @@ const submitPhone = async () => {
 }
 
 onMounted(async () => {
+  const favicon = document.querySelector('link[rel="icon"]')
+  if (favicon) {
+    originalFavicon = { href: favicon.getAttribute('href'), type: favicon.getAttribute('type') }
+    favicon.href = '/cat-avatars/5.jpg'
+    favicon.type = 'image/jpeg'
+  }
   try {
     const response = await userApi.authPublicConfig()
     phoneLoginEnabled.value = Boolean(response.data.phoneLoginEnabled)
@@ -197,14 +204,21 @@ onMounted(async () => {
   }
 })
 
-onUnmounted(() => { if (cooldownTimer) window.clearInterval(cooldownTimer) })
+onUnmounted(() => {
+  if (cooldownTimer) window.clearInterval(cooldownTimer)
+  const favicon = document.querySelector('link[rel="icon"]')
+  if (favicon && originalFavicon) {
+    favicon.href = originalFavicon.href
+    favicon.type = originalFavicon.type
+  }
+})
 </script>
 
 <style scoped lang="scss">
 .login-page { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--vf-page-bg); }
 .login-panel { width: min(100%, 380px); padding: 32px; border: 1px solid var(--vf-border); border-radius: 8px; background: var(--vf-surface); box-shadow: var(--vf-shadow-md); }
 .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
-.brand img { width: 44px; height: 44px; }
+.brand img { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; }
 .brand h1 { margin: 0; color: var(--vf-text-primary); font-size: 24px; letter-spacing: 0; }
 .brand p { margin: 3px 0 0; color: var(--vf-text-secondary); font-size: 14px; }
 .login-button { width: 100%; margin-top: 14px; }
